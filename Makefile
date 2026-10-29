@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 TORCH_INDEX := https://download.pytorch.org/whl/cpu
 IMAGE := churn-ml-platform
 
-.PHONY: install train test lint serve docker-build docker-run drift-demo
+.PHONY: install train test lint readme readme-check serve docker-build docker-run drift-demo
 
 install:
 	python3.11 -m venv .venv
@@ -20,14 +20,21 @@ lint:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
 
+readme:
+	$(PYTHON) -m scripts.make_readme_table
+
+readme-check:
+	$(PYTHON) -m scripts.make_readme_table --check
+
 serve:
-	$(PYTHON) -m uvicorn api.main:app --host 0.0.0.0 --port 8000
+	OMP_NUM_THREADS=1 $(PYTHON) -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 
 docker-build:
+	@test -f artifacts/model_meta.json || { echo "artifacts/ is empty: run 'make train' first"; exit 1; }
 	docker build -t $(IMAGE) .
 
 docker-run:
-	docker run --rm -p 8000:8000 $(IMAGE)
+	docker run --rm -p 127.0.0.1:8000:8000 $(IMAGE)
 
 drift-demo:
 	$(PYTHON) -m monitoring.simulate_drift

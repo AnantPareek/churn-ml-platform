@@ -1,10 +1,17 @@
+# The Dockerfile copies only requirements.txt, src/, api/ and artifacts/; keep the context small.
 .venv/
 .git/
-__pycache__/
+**/__pycache__/
 .pytest_cache/
 .ruff_cache/
+.coverage
+**/.DS_Store
 data/
 logs/
 tests/
+docs/
+monitoring/
+scripts/
+reports/
+*.db
 *.md
-!README.md
