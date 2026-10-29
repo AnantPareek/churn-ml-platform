@@ -1,8 +1,7 @@
 # Churn ML Serving Platform
 
-**Status: In Progress.** MVP code complete (Milestone 4 of 7). The Docker image has not yet
-been built on a machine with a running Docker daemon; see [Docker](#docker). Drift
-monitoring (Phase 2) is not built yet.
+**Status: In Progress.** MVP complete (Milestone 4 of 7): training, evaluation, the API
+and the Docker image work end to end. Drift monitoring (Phase 2) is not built yet.
 
 Trains a scikit-learn baseline and a PyTorch MLP on the IBM Telco customer-churn data,
 serves the chosen model through a FastAPI service, and logs every prediction to SQLite
@@ -117,7 +116,15 @@ curl localhost:8000/health
 ```
 
 Inside the container the prediction log is `/app/logs/predictions.db` and is lost when the
-container is removed; mount a volume on `/app/logs` to keep it.
+container is removed. To keep it, use a named volume:
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 -v churn-logs:/app/logs churn-ml-platform
+```
+
+Set `-e CHURN_MODEL=hgb` (or `logreg`) to serve another candidate. On macOS without Docker
+Desktop, [Colima](https://github.com/abiosoft/colima) provides the Docker engine
+(`brew install colima docker-buildx`, then `colima start`).
 
 ## Responsible AI and privacy
 
