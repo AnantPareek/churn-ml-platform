@@ -88,7 +88,7 @@ hand, and `make readme-check` fails if it is stale.
 |---|---|---|---|---|---|---|---|---|---|
 | dummy | 0.266 | 0.265 | 0.500 | 0.419 | 0.265 | 1.000 | 0.265 | 2.3 | 2.5 |
 | logreg | 0.643 | 0.655 | 0.857 | 0.628 | 0.537 | 0.757 | 0.560 | 2.4 | 2.6 |
-| hgb | 0.649 | 0.666 | 0.858 | 0.661 | 0.587 | 0.757 | 0.356 | 3.7 | 6.6 |
+| hgb | 0.649 | 0.666 | 0.858 | 0.661 | 0.587 | 0.757 | 0.356 | 4.2 | 6.6 |
 | **mlp** (serving) | 0.661 | 0.661 | 0.856 | 0.638 | 0.565 | 0.732 | 0.585 | 2.4 | 2.5 |
 
 Train / val / test rows: 4929 / 1057 / 1057; churn rate 26.5%; seed 42. F1, precision and recall use each model's validation-chosen threshold; latency is single-row preprocess + predict on the training machine.
@@ -270,8 +270,10 @@ message if something (such as `make serve`) is using it.
 
 - `gender` is excluded from the features. `customerID` is dropped in training, rejected by
   the API, and never logged.
-- `SeniorCitizen` is kept as a feature but is a sensitive-attribute proxy; subgroup results
-  are planned for the model card (Phase 2).
+- `SeniorCitizen` is kept as a feature but is a sensitive-attribute proxy. Test results per
+  `SeniorCitizen` group, with bootstrap intervals, are in the model card
+  ([`docs/MODEL_CARD.md`](docs/MODEL_CARD.md)); seniors are flagged far more often, and
+  non-senior churners are missed more often. Results by `gender` have not been computed.
 - The model must not be used to deny or degrade service to individual customers.
 
 ## Known limitations

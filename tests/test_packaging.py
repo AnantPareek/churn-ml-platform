@@ -84,3 +84,16 @@ def test_docker_run_checks_the_host_port_first() -> None:
     body = target.group(1)
     assert body.index("lsof") < body.index("docker run")
     assert "127.0.0.1:$(PORT):8000" in body
+
+
+def test_ci_runs_lint_readme_check_and_tests_without_the_dataset() -> None:
+    ci = _read(".github/workflows/ci.yml")
+    steps = [line.split("run:", 1)[1].strip() for line in ci.splitlines() if "run:" in line]
+    for command in ("make install", "make lint", "make readme-check", "make test"):
+        assert command in steps, command
+    assert steps.index("make install") < steps.index("make lint") < steps.index("make test")
+    assert "telco_churn" not in ci and "secrets." not in ci  # no dataset, no credentials
+    assert re.search(r"^permissions:\n  contents: read$", ci, re.M)
+    # Third-party actions are pinned to a full commit SHA, not a movable tag.
+    uses = re.findall(r"uses: (\S+)", ci)
+    assert uses and all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", u) for u in uses), uses

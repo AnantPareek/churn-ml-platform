@@ -115,6 +115,11 @@ MLP_PATIENCE = 10
 
 LATENCY_CALLS = 1000
 
+# Test-set results per group of these features (model card). SeniorCitizen is a feature and a
+# sensitive-attribute proxy (TDD section 13); intervals are seeded bootstrap percentiles.
+SUBGROUP_FEATURES = ("SeniorCitizen",)
+SUBGROUP_BOOTSTRAP = 1000
+
 # Drift monitoring (TDD section 11).
 DRIFT_BINS = 10
 DRIFT_SAMPLE_SIZE = 1000

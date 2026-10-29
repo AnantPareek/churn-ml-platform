@@ -176,3 +176,22 @@ def test_main_bad_dataset_exits_with_clear_message(
     err = capsys.readouterr().err
     assert err.startswith("error: ") and message in err and "Traceback" not in err
     assert not (tmp_path / "artifacts").exists()
+
+
+def test_metrics_include_senior_citizen_subgroups(trained_artifacts) -> None:
+    art, m = trained_artifacts["artifact_dir"], trained_artifacts["metrics"]
+    groups = m["subgroups"]["SeniorCitizen"]
+    assert set(groups) == set(config.SERVING_CANDIDATES)
+    meta = registry.load_meta(art)
+    pre = registry.load_preprocessor(art)
+    _, _, (X_te, y_te) = data.split(data.clean(trained_artifacts["raw"]))
+    for name in config.SERVING_CANDIDATES:
+        by_group = groups[name]
+        assert set(by_group) == {"0", "1"}
+        assert sum(e["n"] for e in by_group.values()) == m["n_test"]
+        p = registry.load_model(art, name, meta).predict_proba(pre.transform(X_te))
+        seniors = (X_te["SeniorCitizen"] == 1).to_numpy()
+        want = evaluate.compute_metrics(
+            y_te.to_numpy()[seniors], p[seniors], meta["thresholds"][name]
+        )
+        assert by_group["1"]["recall"] == pytest.approx(want["recall"], abs=1e-6)

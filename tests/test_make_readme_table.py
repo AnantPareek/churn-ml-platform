@@ -35,6 +35,33 @@ METRICS = {
         },
     },
 }
+GROUP = {
+    "n": 900,
+    "n_positive": 220,
+    "positive_rate": 0.2444,
+    "flagged_rate": 0.35,
+    "roc_auc": 0.85,
+    "pr_auc": 0.62,
+    "f1": 0.6,
+    "precision": 0.55,
+    "recall": 0.71,
+    "ci95": {"pr_auc": [0.57, 0.68], "recall": [0.65, 0.77], "precision": [0.5, 0.6]},
+}
+METRICS["subgroups"] = {
+    "SeniorCitizen": {
+        name: {
+            "0": GROUP,
+            "1": {
+                **GROUP,
+                "n": 157,
+                "recall": 0.83,
+                "ci95": {**GROUP["ci95"], "recall": [0.75, 0.9]},
+            },
+        }
+        for name in METRICS["models"]
+    }
+}
+METRICS["subgroup_bootstrap"] = 1000
 README = f"# Title\n\nintro\n\n{mrt.START_MARKER}\nold table\n{mrt.END_MARKER}\n\nafter\n"
 
 
@@ -71,7 +98,9 @@ def test_main_writes_then_check_passes(tmp_path, capsys) -> None:
     metrics, readme = tmp_path / "metrics.json", tmp_path / "README.md"
     metrics.write_text(json.dumps(METRICS))
     readme.write_text(README)
-    args = ["--metrics", str(metrics), "--readme", str(readme)]
+    card = tmp_path / "card.md"
+    card.write_text(CARD)
+    args = ["--metrics", str(metrics), "--readme", str(readme), "--model-card", str(card)]
 
     with pytest.raises(SystemExit) as stale:
         mrt.main([*args, "--check"])
@@ -88,3 +117,43 @@ def test_repo_readme_table_matches_committed_metrics() -> None:
     readme = (config.ROOT / "README.md").read_text()
     metrics = json.loads(config.METRICS_PATH.read_text())
     assert mrt.render_table(metrics) in readme
+
+
+CARD = (
+    f"# Card\n\n{mrt.START_MARKER}\nold\n{mrt.END_MARKER}\n\n"
+    f"{mrt.SUBGROUP_START}\nold\n{mrt.SUBGROUP_END}\n"
+)
+
+
+def test_subgroup_table_lists_serving_candidates_by_group() -> None:
+    table = mrt.render_subgroup_table(METRICS)
+    assert table.splitlines()[0].startswith("| Model | SeniorCitizen | Test rows | Churners |")
+    assert (
+        "| **logreg** (serving) | No (0) | 900 | 220 | 24.4% | 35.0% | 0.620 (0.570-0.680) |"
+        in table
+    )
+    assert "| **logreg** (serving) | Yes (1) | 157 |" in table and "0.830 (0.750-0.900)" in table
+    assert "dummy" not in table  # the floor model has no meaningful subgroup results
+
+
+def test_main_updates_and_checks_the_model_card(tmp_path, capsys) -> None:
+    metrics, readme, card = tmp_path / "metrics.json", tmp_path / "README.md", tmp_path / "card.md"
+    metrics.write_text(json.dumps(METRICS))
+    readme.write_text(README)
+    card.write_text(CARD)
+    args = ["--metrics", str(metrics), "--readme", str(readme), "--model-card", str(card)]
+    mrt.main(args)
+    text = card.read_text()
+    assert mrt.render_table(METRICS) in text and mrt.render_subgroup_table(METRICS) in text
+    mrt.main([*args, "--check"])
+    card.write_text(text.replace("0.830", "0.999"))
+    with pytest.raises(SystemExit):
+        mrt.main([*args, "--check"])
+    assert "card.md" in capsys.readouterr().err
+
+
+def test_repo_model_card_matches_committed_metrics() -> None:
+    card = (config.ROOT / "docs" / "MODEL_CARD.md").read_text()
+    metrics = json.loads(config.METRICS_PATH.read_text())
+    assert mrt.render_table(metrics) in card
+    assert mrt.render_subgroup_table(metrics) in card
