@@ -64,12 +64,7 @@ def make_synthetic_df(n: int = 600, seed: int = 0) -> pd.DataFrame:
     total_str[rng.choice(n, size=N_BLANK_TOTAL_CHARGES, replace=False)] = " "
     df["TotalCharges"] = total_str
 
-    logit = (
-        -1.0
-        + 1.5 * (contract == "Month-to-month")
-        - 0.04 * tenure
-        + 0.02 * (monthly - 65.0)
-    )
+    logit = -1.0 + 1.5 * (contract == "Month-to-month") - 0.04 * tenure + 0.02 * (monthly - 65.0)
     churn = rng.random(n) < 1.0 / (1.0 + np.exp(-logit))
     df["Churn"] = np.where(churn, "Yes", "No")
     return df

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sklearn.compose import ColumnTransformer
 
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 ARTIFACT_DIR_ENV = "CHURN_ARTIFACT_DIR"
 DB_PATH_ENV = "CHURN_DB_PATH"
 DEFAULT_DB_PATH = config.LOG_DIR / "predictions.db"
+
+
+class UnknownModelError(ValueError):
+    """The requested serving model is not a candidate (a configuration error)."""
 
 
 @dataclass
@@ -40,7 +45,7 @@ def load_serving_model(artifact_dir: Path, model_name: str | None = None) -> Ser
     meta = registry.load_meta(artifact_dir)
     name = model_name or os.environ.get(config.MODEL_ENV_VAR) or meta["model_name"]
     if name not in config.SERVING_CANDIDATES:
-        raise ValueError(
+        raise UnknownModelError(
             f"{config.MODEL_ENV_VAR}={name!r} is not one of {config.SERVING_CANDIDATES}"
         )
     return ServingModel(
@@ -73,15 +78,30 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             app.state.serving = load_serving_model(artifact_dir, model_name)
+        except UnknownModelError:
+            raise
         except FileNotFoundError as exc:
-            logger.warning("Model artifacts not loaded (%s); serving 503.", exc)
+            logger.warning("Model artifacts could not be loaded (%s); serving 503.", exc)
+            app.state.serving = None
+        except Exception:
+            logger.exception("Model artifacts could not be loaded (corrupt?); serving 503.")
             app.state.serving = None
         yield
 
     app = FastAPI(title="Churn prediction API", lifespan=lifespan)
     app.state.prediction_log = prediction_log
 
-    @app.get("/health", response_model=HealthResponse)
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Omit the rejected input: it may be NaN (not JSON-serializable), huge, or an identifier.
+        detail = [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
+
+    @app.get(
+        "/health",
+        response_model=HealthResponse,
+        responses={503: {"model": HealthResponse, "description": "Model not loaded"}},
+    )
     def health(request: Request) -> HealthResponse | JSONResponse:
         serving: ServingModel | None = request.app.state.serving
         if serving is None:
@@ -93,7 +113,11 @@ def create_app(
             status="ok", model_loaded=True, model_name=serving.name, model_version=serving.version
         )
 
-    @app.post("/predict", response_model=PredictResponse)
+    @app.post(
+        "/predict",
+        response_model=PredictResponse,
+        responses={503: {"description": "Model not loaded"}},
+    )
     def predict(req: PredictRequest, request: Request) -> PredictResponse:
         serving: ServingModel | None = request.app.state.serving
         if serving is None:

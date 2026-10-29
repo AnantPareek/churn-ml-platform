@@ -73,9 +73,11 @@ def test_nan_numeric_is_imputed_with_train_median(splits) -> None:
 
 def test_output_has_no_nan(splits) -> None:
     (X_tr, _), (X_va, _), (X_te, _) = splits
-    assert X_tr["TotalCharges"].isna().any() or X_va["TotalCharges"].isna().any() or X_te[
-        "TotalCharges"
-    ].isna().any()
+    assert (
+        X_tr["TotalCharges"].isna().any()
+        or X_va["TotalCharges"].isna().any()
+        or X_te["TotalCharges"].isna().any()
+    )
     pre = _fitted(X_tr)
     for X in (X_tr, X_va, X_te):
         out = pre.transform(X)

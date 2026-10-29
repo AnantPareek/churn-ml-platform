@@ -9,11 +9,15 @@ InternetAddon = Literal["Yes", "No", "No internet service"]
 
 
 class PredictRequest(BaseModel):
-    """One customer's features. Unknown fields (e.g. customerID, gender) are rejected."""
+    """One customer's features. Unknown fields (e.g. customerID, gender) are rejected.
 
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    Strict mode: numeric fields take JSON numbers only (no booleans or numeric strings);
+    integer fields reject floats, while float fields still accept integers.
+    """
 
-    SeniorCitizen: Literal[0, 1]
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
+
+    SeniorCitizen: int = Field(ge=0, le=1)  # strict int: Literal[0, 1] would accept True and 1.0
     Partner: YesNo
     Dependents: YesNo
     tenure: int = Field(ge=0, le=120)

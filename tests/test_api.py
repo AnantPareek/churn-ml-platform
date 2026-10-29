@@ -40,8 +40,12 @@ def test_predict_valid_input(client, trained_artifacts) -> None:
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {
-        "churn_probability", "churn_prediction", "threshold",
-        "model_name", "model_version", "latency_ms",
+        "churn_probability",
+        "churn_prediction",
+        "threshold",
+        "model_name",
+        "model_version",
+        "latency_ms",
     }
     assert 0.0 <= body["churn_probability"] <= 1.0
     assert body["model_name"] == meta["model_name"]
@@ -118,7 +122,13 @@ def test_prediction_is_logged_without_identifiers(trained_artifacts, tmp_path) -
     assert len(rows) == 2
     first = rows[0]
     assert set(first.keys()) == {
-        "id", "ts", "model_version", "features_json", "probability", "prediction", "latency_ms",
+        "id",
+        "ts",
+        "model_version",
+        "features_json",
+        "probability",
+        "prediction",
+        "latency_ms",
     }
     assert first["ts"].endswith("+00:00")
     assert first["model_version"] == body["model_version"]
@@ -146,7 +156,10 @@ def test_missing_artifacts_give_503(tmp_path) -> None:
         predict = c.post("/predict", json=VALID_REQUEST)
     assert health.status_code == 503
     assert health.json() == {
-        "status": "unavailable", "model_loaded": False, "model_name": None, "model_version": None,
+        "status": "unavailable",
+        "model_loaded": False,
+        "model_name": None,
+        "model_version": None,
     }
     assert predict.status_code == 503
     assert not (tmp_path / "p.db").exists()
@@ -200,3 +213,85 @@ def test_server_error_has_no_stack_trace(client, monkeypatch) -> None:
     r = plain.post("/predict", json=VALID_REQUEST)
     assert r.status_code == 500
     assert "Traceback" not in r.text and "secret internal detail" not in r.text
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_bare_non_finite_json_number_gives_422(client, literal) -> None:
+    raw = json.dumps(VALID_REQUEST).replace("85.5", literal)
+    r = client.post("/predict", content=raw, headers={"Content-Type": "application/json"})
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "MonthlyCharges"]
+
+
+def test_validation_errors_do_not_echo_input(client) -> None:
+    r = client.post("/predict", json=_payload(customerID="0000-TESTX", Contract="Z" * 10_000))
+    assert r.status_code == 422
+    assert "0000-TESTX" not in r.text and "ZZZZ" not in r.text
+    assert len(r.content) < 1_000
+    for err in r.json()["detail"]:
+        assert set(err) == {"type", "loc", "msg"}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"SeniorCitizen": True},
+        {"SeniorCitizen": 1.0},
+        {"tenure": True},
+        {"tenure": "5"},
+        {"tenure": 5.0},
+        {"MonthlyCharges": True},
+        {"MonthlyCharges": "85.5"},
+        {"TotalCharges": False},
+        {"TotalCharges": "420"},
+    ],
+)
+def test_strict_numeric_fields_reject_bools_strings_and_floats(client, changes) -> None:
+    assert client.post("/predict", json=_payload(**changes)).status_code == 422
+
+
+def test_strict_float_fields_accept_json_integers(client) -> None:
+    r = client.post("/predict", json=_payload(MonthlyCharges=85, TotalCharges=420))
+    assert r.status_code == 200
+
+
+def _corrupt(src, dst, change) -> None:
+    import shutil
+
+    shutil.copytree(src, dst)
+    change(dst)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda d: (d / "model_meta.json").write_text("{not json"), id="meta-garbage"),
+        pytest.param(lambda d: (d / "preprocessor.joblib").write_bytes(b"x"), id="pre-garbage"),
+        pytest.param(
+            lambda d: (d / "logreg.joblib").write_bytes((d / "logreg.joblib").read_bytes()[:50]),
+            id="model-truncated",
+        ),
+        pytest.param(
+            lambda d: (d / "model_meta.json").write_text(
+                json.dumps({"model_name": "logreg", "versions": {}})
+            ),
+            id="meta-missing-keys",
+        ),
+    ],
+)
+def test_corrupted_artifacts_give_503(trained_artifacts, tmp_path, change, caplog) -> None:
+    art = tmp_path / "art"
+    _corrupt(trained_artifacts["artifact_dir"], art, change)
+    with (
+        caplog.at_level(logging.ERROR),
+        TestClient(create_app(art, tmp_path / "p.db", "logreg")) as c,
+    ):
+        assert c.get("/health").status_code == 503
+        assert c.post("/predict", json=VALID_REQUEST).status_code == 503
+    assert "could not be loaded" in caplog.text
+
+
+def test_openapi_documents_503(client) -> None:
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "503" in paths["/health"]["get"]["responses"]
+    assert "503" in paths["/predict"]["post"]["responses"]

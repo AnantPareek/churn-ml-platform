@@ -56,9 +56,11 @@ curl -X POST localhost:8000/predict -H 'Content-Type: application/json' -d '{
 | `CHURN_ARTIFACT_DIR` | `artifacts` | Where artifacts are loaded from |
 | `CHURN_DB_PATH` | `logs/predictions.db` | SQLite prediction log |
 
-Unknown fields such as `customerID` or `gender` are rejected with 422. Every prediction is
+Unknown fields such as `customerID` or `gender` are rejected with 422, and numeric fields
+accept JSON numbers only (no booleans or numeric strings; `tenure` must be an integer).
+Validation errors name the field and rule but do not echo the rejected value. Every prediction is
 logged (timestamp, model version, features, probability, prediction, latency) with no
-identifiers; a logging failure does not fail the request. Missing artifacts give 503.
+identifiers; a logging failure does not fail the request. Missing or corrupt artifacts give 503.
 
 ## Known limitations
 

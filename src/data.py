@@ -47,9 +47,7 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def split(
-    df: pd.DataFrame, random_state: int = config.SEED
-) -> tuple[XYPair, XYPair, XYPair]:
+def split(df: pd.DataFrame, random_state: int = config.SEED) -> tuple[XYPair, XYPair, XYPair]:
     """Stratified 70/15/15 split into (X, y) pairs for train, val and test."""
     X, y = df.drop(columns=[config.TARGET]), df[config.TARGET]
     X_rest, X_test, y_rest, y_test = train_test_split(

@@ -7,13 +7,14 @@ from tests.conftest import N_BLANK_TOTAL_CHARGES
 
 LEAKAGE_AND_LOCATION = {
     "Count": 1,
-    "Country": "United States",
-    "State": "California",
-    "City": "Los Angeles",
-    "Zip Code": 90003,
-    "Lat Long": "33.96, -118.27",
-    "Latitude": 33.96,
-    "Longitude": -118.27,
+    # Obviously fake location values; never copy real rows into fixtures.
+    "Country": "Testland",
+    "State": "Test State",
+    "City": "Test City",
+    "Zip Code": 0,
+    "Lat Long": "0.0, 0.0",
+    "Latitude": 0.0,
+    "Longitude": 0.0,
     "Churn Value": 0,
     "Churn Score": 50,
     "CLTV": 3000,
