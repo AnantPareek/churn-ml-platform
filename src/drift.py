@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.stats import ks_2samp
+from scipy.stats import chi2, ks_2samp
 
 from src import config
 
@@ -19,11 +19,34 @@ def psi(expected: Sequence[float], actual: Sequence[float], eps: float = config.
     return float(np.sum((a - e) * np.log(a / e)))
 
 
-def psi_status(value: float) -> str:
-    """Bands: < 0.1 stable, 0.1 to 0.25 moderate, > 0.25 significant."""
-    if value < config.PSI_MODERATE:
+def psi_thresholds(
+    n_bins: int, n_current: int, n_reference: int, n_checks: int
+) -> dict[str, float]:
+    """Per-check moderate/significant PSI thresholds from the no-drift noise model.
+
+    Under no drift, PSI is approximately chi-square with (bins - 1) degrees of freedom times
+    (1/n_current + 1/n_reference). Each threshold is the chi-square percentile for that check's
+    share of the overall false-alarm budget, never below config.PSI_FLOOR.
+    """
+    if n_current == 0 or n_reference == 0:
+        return {"moderate": config.PSI_FLOOR, "significant": config.PSI_FLOOR}
+    scale = 1 / n_current + 1 / n_reference
+    dof = max(n_bins - 1, 1)
+    budgets = {
+        "moderate": config.DRIFT_FALSE_ALARM_MODERATE,
+        "significant": config.DRIFT_FALSE_ALARM_SIGNIFICANT,
+    }
+    return {
+        level: max(config.PSI_FLOOR, float(chi2.ppf(1 - alpha / n_checks, dof)) * scale)
+        for level, alpha in budgets.items()
+    }
+
+
+def psi_status(value: float, thresholds: dict[str, float]) -> str:
+    """stable below the moderate threshold, significant above the significant one."""
+    if value < thresholds["moderate"]:
         return "stable"
-    return "moderate" if value <= config.PSI_SIGNIFICANT else "significant"
+    return "moderate" if value <= thresholds["significant"] else "significant"
 
 
 def bin_proportions(values: np.ndarray, edges: Sequence[float]) -> np.ndarray:
@@ -34,9 +57,10 @@ def bin_proportions(values: np.ndarray, edges: Sequence[float]) -> np.ndarray:
     return counts / max(len(values), 1)  # all zeros when nothing is left: PSI then flags it
 
 
-def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, list[float]]:
-    """Decile edges, reference bin proportions and a seeded sample (for KS) of non-NaN values."""
+def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, Any]:
+    """Decile edges, bin proportions, a seeded sample (for KS) and the missing-value count."""
     values = np.asarray(values, dtype=float)
+    n_missing = int(np.isnan(values).sum())
     values = values[~np.isnan(values)]
     quantiles = np.linspace(0, 1, config.DRIFT_BINS + 1)[1:-1]
     edges = np.unique(np.quantile(values, quantiles))
@@ -44,6 +68,7 @@ def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, 
     size = min(config.DRIFT_SAMPLE_SIZE, len(values))
     return {
         "n": len(values),
+        "n_missing": n_missing,
         "edges": edges.tolist(),
         "proportions": bin_proportions(values, edges).tolist(),
         "sample": rng.choice(values, size=size, replace=False).tolist(),
@@ -82,7 +107,7 @@ def expected_psi_no_drift(n_bins: int, n_current: int, n_reference: int) -> floa
     return (n_bins - 1) * (1 / n_current + 1 / n_reference)
 
 
-NUMERIC_KEYS = {"n", "edges", "proportions", "sample"}
+NUMERIC_KEYS = {"n", "n_missing", "edges", "proportions", "sample"}
 
 
 def validate_reference(reference: dict[str, Any]) -> None:
@@ -111,19 +136,37 @@ def ks_numeric(
     return {"statistic": float(result.statistic), "p_value": float(result.pvalue)}
 
 
-def _numeric_drift(ref: dict[str, Any], values: np.ndarray) -> dict[str, Any]:
+def _numeric_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> dict[str, Any]:
     values = np.asarray(values, dtype=float)
     value = psi(ref["proportions"], bin_proportions(values, ref["edges"]))
     ks = ks_numeric(ref["sample"], values)
     n_current = int((~np.isnan(values)).sum())
+    n_bins = len(ref["proportions"])
+    thresholds = psi_thresholds(n_bins, n_current, ref["n"], n_checks)
     return {
         "psi": value,
-        "status": psi_status(value),
-        "expected_psi_no_drift": expected_psi_no_drift(
-            len(ref["proportions"]), n_current, ref["n"]
-        ),
+        "status": psi_status(value, thresholds),
+        "thresholds": thresholds,
+        "expected_psi_no_drift": expected_psi_no_drift(n_bins, n_current, ref["n"]),
         "ks_statistic": ks["statistic"],
         "ks_p_value": ks["p_value"],
+    }
+
+
+def _missing_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> dict[str, Any]:
+    """Two-bin PSI (present / missing) of a numeric feature's null share."""
+    values = np.asarray(values, dtype=float)
+    n_ref = ref["n"] + ref["n_missing"]
+    ref_share = ref["n_missing"] / n_ref
+    share = float(np.isnan(values).mean())
+    value = psi([1 - ref_share, ref_share], [1 - share, share])
+    thresholds = psi_thresholds(2, len(values), n_ref, n_checks)
+    return {
+        "psi": value,
+        "status": psi_status(value, thresholds),
+        "thresholds": thresholds,
+        "share": share,
+        "reference_share": ref_share,
     }
 
 
@@ -138,9 +181,10 @@ def drift_report(
     model_name: str | None = None,
     min_samples: int = config.DRIFT_MIN_SAMPLES,
 ) -> dict[str, Any]:
-    """Per-feature PSI (plus KS for numeric) and probability PSI; overall status is the worst.
+    """Per-feature PSI (plus KS for numeric), missing-value shares and probability PSI.
 
-    The overall status uses PSI only; KS results are reported for information.
+    Each check has its own thresholds (see psi_thresholds); the overall status is the worst.
+    KS results are reported for information and do not affect any status.
     """
     n = len(current)
     if n < min_samples:
@@ -148,35 +192,47 @@ def drift_report(
             "status": "insufficient_data",
             "n_samples": n,
             "min_samples": min_samples,
+            "n_checks": 0,
             "features": {},
+            "missing": {},
             "probability": None,
         }
 
+    with_probability = probabilities is not None and model_name is not None
+    n_checks = 2 * len(reference["numeric"]) + len(reference["categorical"]) + int(with_probability)
     report: dict[str, dict[str, Any]] = {}
+    missing: dict[str, dict[str, Any]] = {}
     for col, ref in reference["numeric"].items():
-        report[col] = {"type": "numeric", **_numeric_drift(ref, current[col].to_numpy())}
+        values = current[col].to_numpy()
+        report[col] = {"type": "numeric", **_numeric_drift(ref, values, n_checks)}
+        missing[col] = _missing_drift(ref, values, n_checks)
     for col, ref_props in reference["categorical"].items():
         cur_props = categorical_proportions(current[col])
         shares = [cur_props.get(k, 0.0) for k in ref_props]
         # Categories never seen in training count as one extra "other" bin (expected share 0).
         other = max(0.0, 1.0 - sum(shares))
         value = psi([*ref_props.values(), 0.0], [*shares, other])
+        thresholds = psi_thresholds(len(ref_props), n, reference["n_train"], n_checks)
         report[col] = {
             "type": "categorical",
             "psi": value,
-            "status": psi_status(value),
+            "status": psi_status(value, thresholds),
+            "thresholds": thresholds,
             "expected_psi_no_drift": expected_psi_no_drift(len(ref_props), n, reference["n_train"]),
         }
 
     prob = None
-    if probabilities is not None and model_name is not None:
-        prob = _numeric_drift(reference["probability"][model_name], np.asarray(probabilities))
+    if with_probability:
+        ref = reference["probability"][model_name]
+        prob = _numeric_drift(ref, np.asarray(probabilities), n_checks)
 
-    statuses = [f["status"] for f in report.values()] + ([prob["status"]] if prob else [])
+    entries = [*report.values(), *missing.values(), *([prob] if prob else [])]
     return {
-        "status": _worst(statuses),
+        "status": _worst([e["status"] for e in entries]),
         "n_samples": n,
         "min_samples": min_samples,
+        "n_checks": n_checks,
         "features": report,
+        "missing": missing,
         "probability": prob,
     }

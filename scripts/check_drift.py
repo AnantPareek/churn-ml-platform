@@ -3,9 +3,12 @@
 1. For each seed, a clean sample of the held-out test split, sent through the API, must be
    `stable`, and the demo's shifted copy must be `significant`.
 2. Sensitivity grid: controlled shifts, the status for each seed and the top features by PSI.
+3. False alarms: share of random clean test-split windows flagged. The design budget is about
+   1%; the check fails above FALSE_ALARM_LIMIT. The test split has only ~1,000 rows, so the
+   windows overlap and this estimate is rough.
 
-Exits 1 if any seed fails step 1. Not part of CI, because it needs the dataset.
-Usage: python -m scripts.check_drift [--seeds 10] [--n 500]
+Exits 1 if step 1 or step 3 fails. Not part of CI, because it needs the dataset.
+Usage: python -m scripts.check_drift [--seeds 10] [--n 500] [--windows 200]
 """
 
 import argparse
@@ -24,6 +27,7 @@ from monitoring import simulate_drift as sim
 from src import config, data, drift, registry
 
 Shift = Callable[[pd.DataFrame, np.random.Generator], pd.DataFrame]
+FALSE_ALARM_LIMIT = 0.05  # budget is ~1%; slack for Monte Carlo error and overlapping windows
 
 
 def check_seeds(
@@ -65,11 +69,22 @@ def _month_to_month(points: int) -> Shift:
     return apply
 
 
+def _null_share(col: str, share: float) -> Shift:
+    def apply(rows: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+        out = rows.copy()
+        picked = rng.choice(len(out), int(round(share * len(out))), replace=False)
+        out.iloc[picked, out.columns.get_loc(col)] = np.nan
+        return out
+
+    return apply
+
+
 SHIFTS: dict[str, Shift] = {
     "none": lambda rows, _rng: rows,
     **{f"MonthlyCharges x{k:.2f}": _scale("MonthlyCharges", k) for k in (1.03, 1.05, 1.10, 1.25)},
     **{f"month-to-month +{p} pts": _month_to_month(p) for p in (10, 15, 25)},
     **{f"tenure -{p}%": _scale("tenure", 1 - p / 100, as_int=True) for p in (5, 20)},
+    **{f"TotalCharges null {p}%": _null_share("TotalCharges", p / 100) for p in (2, 10, 30)},
 }
 
 
@@ -96,10 +111,34 @@ def sensitivity(
             if not top:
                 psis = {k: v["psi"] for k, v in report["features"].items()}
                 psis["model score"] = report["probability"]["psi"]
+                psis.update({f"{k} (missing)": v["psi"] for k, v in report["missing"].items()})
                 ranked = sorted(psis.items(), key=lambda kv: -kv[1])[:3]
                 top = ", ".join(f"{k} {v:.3f}" for k, v in ranked)
         rows.append({"shift": name, "statuses": statuses, "top": top})
     return rows
+
+
+def false_alarm_rate(
+    reference: dict[str, Any],
+    preprocessor: Any,
+    model: Any,
+    model_name: str,
+    X_test: pd.DataFrame,
+    n: int,
+    windows: int,
+) -> dict[str, Any]:
+    """Share of seeded clean windows flagged moderate-or-worse, and significant."""
+    statuses = []
+    for w in range(windows):
+        window = sim.sample_baseline(X_test, n, seed=10_000 + w)
+        scores = model.predict_proba(preprocessor.transform(window))
+        report = drift.drift_report(reference, window, probabilities=scores, model_name=model_name)
+        statuses.append(report["status"])
+    return {
+        "windows": windows,
+        "flagged": sum(s != "stable" for s in statuses) / windows,
+        "significant": statuses.count("significant") / windows,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=10)
     parser.add_argument("--n", type=int, default=config.DRIFT_WINDOW)
+    parser.add_argument("--windows", type=int, default=200, help="clean windows for step 3")
     args = parser.parse_args(argv)
     seeds = list(range(args.seeds))
 
@@ -133,14 +173,28 @@ def main(argv: list[str] | None = None) -> int:
 
     name = meta["model_name"]
     model, pre = registry.load_model(art, name, meta), registry.load_preprocessor(art)
+    parts = (reference, pre, model, name, X_test, args.n)
     print(f"\nSensitivity ({args.n}-row windows, {len(seeds)} seeds, model {name}):")
-    for row in sensitivity(reference, pre, model, name, X_test, args.n, seeds):
+    for row in sensitivity(*parts, seeds):
         counts = {s: row["statuses"].count(s) for s in drift.STATUS_ORDER if s in row["statuses"]}
         print(f"  {row['shift']:24s} {str(counts):42s} {row['top']}")
 
-    failed = [r["seed"] for r in results if not r["ok"]]
-    print(f"\n{'FAIL: seeds ' + str(failed) if failed else 'All seeds passed.'}")
-    return 1 if failed else 0
+    alarms = false_alarm_rate(*parts, args.windows)
+    print(
+        f"\nFalse alarms on {alarms['windows']} clean {args.n}-row test-split windows: "
+        f"{alarms['flagged']:.1%} flagged, {alarms['significant']:.1%} significant "
+        f"(budget ~1%; limit {FALSE_ALARM_LIMIT:.0%})"
+    )
+
+    problems = (
+        [f"seeds {[r['seed'] for r in results if not r['ok']]}"]
+        if not all(r["ok"] for r in results)
+        else []
+    )
+    if alarms["flagged"] > FALSE_ALARM_LIMIT:
+        problems.append(f"false-alarm rate {alarms['flagged']:.1%}")
+    print(f"\n{'FAIL: ' + '; '.join(problems) if problems else 'All checks passed.'}")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

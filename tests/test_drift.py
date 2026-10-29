@@ -38,21 +38,49 @@ def test_psi_clips_empty_bins_to_stay_finite() -> None:
     assert math.isfinite(value) and value > 0.25
 
 
+# ---------- per-check thresholds (chi-square noise model, 0.02 floor) ----------
+
+
+def _chi2_threshold(alpha: float, n_bins: int, n_cur: int, n_ref: int, n_checks: int) -> float:
+    from scipy.stats import chi2
+
+    noise = chi2.ppf(1 - alpha / n_checks, n_bins - 1) * (1 / n_cur + 1 / n_ref)
+    return max(config.PSI_FLOOR, noise)
+
+
+def test_thresholds_follow_the_chi_square_noise_model() -> None:
+    t = drift.psi_thresholds(n_bins=10, n_current=500, n_reference=4929, n_checks=22)
+    assert t["moderate"] == pytest.approx(_chi2_threshold(0.01, 10, 500, 4929, 22))
+    assert t["significant"] == pytest.approx(_chi2_threshold(0.001, 10, 500, 4929, 22))
+    assert config.PSI_FLOOR < t["moderate"] < t["significant"]
+
+
+def test_thresholds_shrink_with_window_size_down_to_the_floor() -> None:
+    small = drift.psi_thresholds(10, 500, 4929, 22)["moderate"]
+    large = drift.psi_thresholds(10, 2000, 4929, 22)["moderate"]
+    assert large < small
+    huge = drift.psi_thresholds(3, 1_000_000, 10_000_000, 22)
+    assert huge == {"moderate": config.PSI_FLOOR, "significant": config.PSI_FLOOR}
+
+
+def test_few_category_features_get_lower_thresholds_than_deciles() -> None:
+    three = drift.psi_thresholds(3, 500, 4929, 22)["moderate"]
+    ten = drift.psi_thresholds(10, 500, 4929, 22)["moderate"]
+    assert three < ten
+
+
 @pytest.mark.parametrize(
     ("value", "status"),
     [
         (0.0, "stable"),
-        (0.099, "stable"),
+        (0.049, "stable"),
+        (0.05, "moderate"),
         (0.1, "moderate"),
-        (0.25, "moderate"),
-        (0.2501, "significant"),
+        (0.1001, "significant"),
     ],
 )
-def test_psi_bands(value: float, status: str) -> None:
-    assert drift.psi_status(value) == status
-
-
-# ---------- binning and reference ----------
+def test_status_against_thresholds(value: float, status: str) -> None:
+    assert drift.psi_status(value, {"moderate": 0.05, "significant": 0.1}) == status
 
 
 def test_numeric_reference_deciles_and_sample() -> None:
@@ -62,7 +90,7 @@ def test_numeric_reference_deciles_and_sample() -> None:
     assert sum(ref["proportions"]) == pytest.approx(1.0)
     assert all(p == pytest.approx(0.1, abs=0.01) for p in ref["proportions"])
     assert len(ref["sample"]) == config.DRIFT_SAMPLE_SIZE
-    assert ref["n"] == 5000
+    assert ref["n"] == 5000 and ref["n_missing"] == 0
     assert set(ref["sample"]) <= set(values.tolist())
     assert drift.numeric_reference(values, seed=7) == ref
 
@@ -71,6 +99,7 @@ def test_numeric_reference_drops_nan_and_keeps_small_samples() -> None:
     values = np.array([1.0, 2.0, np.nan, 3.0, 4.0])
     ref = drift.numeric_reference(values, seed=0)
     assert len(ref["sample"]) == 4 and not any(math.isnan(v) for v in ref["sample"])
+    assert ref["n"] == 4 and ref["n_missing"] == 1
 
 
 def test_bin_proportions_puts_out_of_range_values_in_end_bins() -> None:
@@ -164,6 +193,8 @@ def test_report_all_null_numeric_column_has_no_nan(reference) -> None:
     entry = drift.drift_report(reference, current)["features"]["TotalCharges"]
     assert entry["ks_statistic"] is None and entry["ks_p_value"] is None
     assert entry["expected_psi_no_drift"] is None
+    missing = drift.drift_report(reference, current)["missing"]["TotalCharges"]
+    assert missing["share"] == 1.0 and missing["status"] == "significant"
     assert math.isfinite(entry["psi"]) and entry["status"] == "significant"
     assert json.dumps(entry, allow_nan=False)
 
@@ -204,3 +235,68 @@ def test_validate_reference_rejects_missing_fields(reference) -> None:
         drift.validate_reference(broken)
     with pytest.raises(ValueError, match="probability"):
         drift.validate_reference({k: v for k, v in reference.items() if k != "probability"})
+
+
+# ---------- report: thresholds, missing values, false-alarm budget ----------
+
+
+def test_report_entries_carry_their_thresholds(reference) -> None:
+    rng = np.random.default_rng(9)
+    report = drift.drift_report(
+        reference, _features(1000, seed=5), probabilities=rng.beta(2, 5, 1000), model_name="hgb"
+    )
+    n_checks = 2 * len(config.NUMERIC_FEATURES) + len(config.CATEGORICAL_FEATURES) + 1
+    assert report["n_checks"] == n_checks
+    entry = report["features"]["Contract"]
+    expected = drift.psi_thresholds(3, 1000, reference["n_train"], n_checks)
+    assert entry["thresholds"] == pytest.approx(expected)
+    assert set(report["probability"]["thresholds"]) == {"moderate", "significant"}
+
+
+def test_missing_share_is_monitored(reference) -> None:
+    clean = drift.drift_report(reference, _features(1000, seed=5))
+    assert set(clean["missing"]) == set(config.NUMERIC_FEATURES)
+    total = clean["missing"]["TotalCharges"]
+    assert total["status"] == "stable"
+    assert total["reference_share"] == pytest.approx(
+        reference["numeric"]["TotalCharges"]["n_missing"] / reference["n_train"]
+    )
+    current = _features(1000, seed=5)
+    current.loc[current.index[:300], "TotalCharges"] = np.nan
+    shifted = drift.drift_report(reference, current)
+    assert shifted["missing"]["TotalCharges"]["share"] == pytest.approx(0.3, abs=0.01)
+    assert shifted["missing"]["TotalCharges"]["status"] == "significant"
+    assert shifted["status"] == "significant"
+    # The non-null values themselves are unchanged, so only the missing check fires.
+    assert shifted["features"]["TotalCharges"]["status"] == "stable"
+
+
+def test_small_contract_mix_shift_is_now_detected(reference) -> None:
+    current = _features(1000, seed=5)
+    rng = np.random.default_rng(0)
+    others = np.flatnonzero(current["Contract"].to_numpy() != "Month-to-month")
+    flip = rng.choice(others, size=100, replace=False)  # +10 points month-to-month
+    current.iloc[flip, current.columns.get_loc("Contract")] = "Month-to-month"
+    entry = drift.drift_report(reference, current)["features"]["Contract"]
+    assert entry["psi"] < 0.1  # the old fixed band would have called this stable
+    assert entry["status"] != "stable"
+
+
+@pytest.mark.slow
+def test_false_alarm_rate_on_no_drift_windows_is_within_budget() -> None:
+    """Independent synthetic draws: about 1% of clean windows may be flagged, ~0.1% significant."""
+    rng = np.random.default_rng(1)
+    pool = _features(150_000, seed=11)
+    ref_probs = rng.beta(2, 5, 3000)
+    ref = drift.build_reference(_features(5000, seed=10), {"hgb": ref_probs})
+    statuses = []
+    for w in range(300):
+        window = pool.iloc[w * 500 : (w + 1) * 500]
+        report = drift.drift_report(
+            ref, window, probabilities=rng.beta(2, 5, 500), model_name="hgb"
+        )
+        statuses.append(report["status"])
+    flagged = sum(s != "stable" for s in statuses) / len(statuses)
+    significant = statuses.count("significant") / len(statuses)
+    assert flagged <= 0.03, statuses  # budget 1%; 3% allows for Monte Carlo error
+    assert significant <= 0.01

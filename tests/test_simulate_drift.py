@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import create_app
@@ -23,12 +24,13 @@ def test_shift_raises_charges_and_month_to_month_share() -> None:
     np.testing.assert_array_equal(shifted["tenure"], rows["tenure"])  # untouched columns
 
 
+@pytest.mark.slow
 def test_run_moves_from_not_significant_to_significant(trained_artifacts, tmp_path, capsys) -> None:
     app = create_app(trained_artifacts["artifact_dir"], tmp_path / "p.db")
-    baseline = _rows(600, seed=2)
+    baseline = _rows(config.DRIFT_MIN_SAMPLES, seed=2)
     with TestClient(app) as c:
         reports = sim.run(c, baseline, sim.shift(baseline, seed=0))
-    assert [r["n_samples"] for r in reports] == [600, 600]
+    assert [r["n_samples"] for r in reports] == [config.DRIFT_MIN_SAMPLES] * 2
     assert reports[0]["status"] == "stable"
     assert reports[1]["status"] == "significant"
     out = capsys.readouterr().out

@@ -85,5 +85,8 @@ DRIFT_SAMPLE_SIZE = 1000
 DRIFT_MIN_SAMPLES = 500
 DRIFT_WINDOW = 500
 PSI_EPS = 1e-4
-PSI_MODERATE = 0.1  # psi < 0.1 stable
-PSI_SIGNIFICANT = 0.25  # 0.1 <= psi <= 0.25 moderate; above is significant
+# Per-check PSI thresholds come from the chi-square noise model of PSI under no drift,
+# with these overall false-alarm budgets split across all checks in a report (Bonferroni).
+DRIFT_FALSE_ALARM_MODERATE = 0.01  # ~1% of clean windows flagged moderate or worse
+DRIFT_FALSE_ALARM_SIGNIFICANT = 0.001  # ~0.1% flagged significant
+PSI_FLOOR = 0.02  # thresholds never go lower, so huge windows don't flag trivial differences

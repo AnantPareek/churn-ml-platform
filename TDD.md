@@ -187,9 +187,10 @@ Reference stats (`reference_stats.json`), computed from the training split at tr
 - model output: a subsample of validation probabilities
 
 `src/drift.py`:
-- `psi(expected_props, actual_props, eps=1e-4)`: sum of (a - e) * ln(a / e) with clipping at `eps`. Bands: < 0.1 stable, 0.1 to 0.25 moderate, > 0.25 significant.
+- `psi(expected_props, actual_props, eps=1e-4)`: sum of (a - e) * ln(a / e) with clipping at `eps`.
+- Status thresholds (changed after the Milestone 4-5 audit, replacing fixed bands of 0.1 / 0.25): each check has its own moderate and significant thresholds from the no-drift noise model, chi-square with (bins - 1) degrees of freedom times (1/n_window + 1/n_reference), at overall false-alarm budgets of 1% (moderate) and 0.1% (significant) split across all checks, with a floor of 0.02. The fixed bands missed contract-mix shifts and raised false alarms on small windows.
 - `ks_numeric(reference_sample, current_values)`: `scipy.stats.ks_2samp`, returns statistic and p-value.
-- `drift_report(reference, current_df, min_samples=200)`: per-feature PSI (plus KS for numeric), PSI on the probability distribution, and an overall status of `stable`, `moderate`, `significant`, or `insufficient_data`.
+- `drift_report(reference, current_df, min_samples=500)`: per-feature PSI (plus KS for numeric), PSI of each numeric feature's missing-value share, PSI on the probability distribution, and an overall status of `stable`, `moderate`, `significant`, or `insufficient_data`. (`min_samples` was 200; raised to 500 after the audit.)
 
 `GET /drift?window=500` reads the last `window` logged predictions, rebuilds a feature DataFrame from `features_json`, and returns the report. Fewer than `min_samples` rows returns 200 with `status: "insufficient_data"`.
 
@@ -212,7 +213,7 @@ Workflow: for each unit, write failing tests first, then implement, then refacto
 | evaluate | metrics match hand-computed values on a tiny example; threshold selection returns the F1-maximizing threshold; latency benchmark returns p50 <= p95 |
 | train | end-to-end run on synthetic data writes all artifacts and a schema-valid `metrics.json`; test set is not used for threshold choice (assert threshold equals the value computed from val) |
 | api | `/health` 200; `/predict` valid input gives probability in [0, 1] and model version; invalid category gives 422; negative charges give 422; extra `customerID` field gives 422; null `TotalCharges` works; a row is written to the log; logging failure still returns 200; missing artifacts give 503 |
-| drift (Phase 2) | PSI of identical distributions is ~0; clearly shifted distribution exceeds 0.25; KS flags shift and not no-shift; fewer than `min_samples` gives `insufficient_data`; `/drift` after shifted traffic reports significant |
+| drift (Phase 2) | PSI of identical distributions is ~0; clearly shifted distribution exceeds 0.25; KS flags shift and not no-shift; fewer than `min_samples` gives `insufficient_data`; `/drift` after shifted traffic reports significant; false-alarm rate on clean windows stays within budget; a rise in missing values is flagged |
 
 Conventions: mark slow tests with `@pytest.mark.slow`; target at least 80% line coverage on `src/` and `api/` (a guide, not a goal to game); no test may depend on test order.
 

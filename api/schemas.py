@@ -54,10 +54,16 @@ class PredictResponse(BaseModel):
 Status = Literal["stable", "moderate", "significant"]
 
 
+class Thresholds(BaseModel):
+    moderate: float
+    significant: float
+
+
 class FeatureDrift(BaseModel):
     type: Literal["numeric", "categorical"]
     psi: float
     status: Status
+    thresholds: Thresholds
     expected_psi_no_drift: float | None
     ks_statistic: float | None = None
     ks_p_value: float | None = None
@@ -66,9 +72,18 @@ class FeatureDrift(BaseModel):
 class ProbabilityDrift(BaseModel):
     psi: float
     status: Status
+    thresholds: Thresholds
     expected_psi_no_drift: float | None
     ks_statistic: float | None
     ks_p_value: float | None
+
+
+class MissingDrift(BaseModel):
+    psi: float
+    status: Status
+    thresholds: Thresholds
+    share: float
+    reference_share: float
 
 
 class DriftResponse(BaseModel):
@@ -78,7 +93,9 @@ class DriftResponse(BaseModel):
     window: int
     model_name: str
     model_version: str
+    n_checks: int
     features: dict[str, FeatureDrift]
+    missing: dict[str, MissingDrift]
     probability: ProbabilityDrift | None
 
 

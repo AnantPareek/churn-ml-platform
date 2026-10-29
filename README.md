@@ -31,7 +31,8 @@ training split.
 
 ```bash
 make install   # Python 3.11 venv + CPU PyTorch + dev deps; uses uv if installed, else python3.11 + pip
-make test      # pytest; synthetic data only, the real CSV is not needed
+make test      # full pytest suite; synthetic data only, the real CSV is not needed
+make test-fast # skips the slow end-to-end tests (a few HTTP-heavy ones)
 make lint      # ruff check + ruff format --check
 ```
 
@@ -107,23 +108,31 @@ curl -X POST localhost:8000/predict -H 'Content-Type: application/json' -d '{
 ## Drift monitoring
 
 Training also writes `artifacts/reference_stats.json`, computed from the training split: decile
-bin edges, bin shares and a seeded sample of up to 1,000 values per numeric feature, category
-shares per categorical feature, and a sample of each candidate model's validation scores.
+bin edges, bin shares, the missing-value count and a seeded sample of up to 1,000 values per
+numeric feature, category shares per categorical feature, and each candidate model's validation
+scores.
 
 `GET /drift?window=500` takes the latest `window` predictions made by the served model version
 from the prediction log and compares them with that reference:
 
-- **PSI** (population stability index) per feature and for the model scores, with the bands
-  below 0.1 stable, 0.1 to 0.25 moderate, above 0.25 significant. The overall status is the
-  worst of these. A category never seen in training counts as an extra "other" share.
+- **PSI** (population stability index) per feature, per numeric feature's missing-value share,
+  and for the model scores. A category never seen in training counts as an extra "other" share.
+- **Per-check thresholds.** Each check has its own `thresholds` (moderate, significant),
+  computed from how much PSI varies with no drift: PSI is approximately chi-square with
+  (bins - 1) degrees of freedom times (1/window rows + 1/reference rows). The overall false-alarm
+  budget, about 1% of clean windows flagged moderate and 0.1% significant, is split across all
+  `n_checks` checks. Thresholds never go below 0.02, so very large windows cannot flag trivial
+  differences. The overall status is the worst check.
+- **Missing values.** Each numeric feature's null share is compared with its training share, so a
+  client that starts sending `TotalCharges: null` for some customers is flagged even though the
+  remaining values look normal.
 - **Noise floor.** Each entry also has `expected_psi_no_drift`, the PSI that sampling noise
-  alone produces on average for that window size: (bins - 1) x (1/window rows + 1/reference
-  rows). PSI is never exactly 0, even with no drift.
+  alone produces on average for that window size. PSI is never exactly 0, even with no drift.
 - **KS** (two-sample Kolmogorov-Smirnov) statistic and p-value for numeric features and scores,
   for information only. They do not change the status, because each extra test adds false
   alarms.
-- Fewer than 500 rows gives `insufficient_data`. Smaller windows raise false alarms: with 200
-  rows, PSI on clean traffic often crosses 0.1 by chance on at least one of the 19 checks.
+- Fewer than 500 rows gives `insufficient_data`. Thresholds widen as windows shrink, so small
+  windows can only show large shifts, and the chi-square approximation is less accurate there.
 
 **Input-feature drift is the primary signal; score drift is supporting evidence.** The models
 rely mostly on tenure and contract type, and barely on monthly charges (total charges and the
@@ -131,18 +140,21 @@ services a customer has already carry that information). So a large change in an
 model ignores can leave the score distribution almost unchanged. A stable score PSI does not
 mean the inputs are stable.
 
-**What gets detected.** PSI uses the same thresholds for every feature, but its sensitivity
-differs:
+**What gets detected.** Because thresholds follow each check's own noise level, features with
+few categories (such as contract type, the strongest churn signal) get lower thresholds than the
+10-bin numeric features, and modest changes in contract mix are flagged. Two things to keep in
+mind when reading the numbers:
 
-- **Very sensitive where many customers sit at a bin edge:** monthly charges cluster at plan
-  prices, and tenure is capped at 72 months, so small changes there can move a whole cluster
-  across an edge (or empty the top tenure bin) and are flagged quickly.
-- **Less sensitive for features with few categories:** a moderate rise in the share of
-  month-to-month contracts can stay below 0.1, even though contract type is the strongest churn
-  signal.
+- **PSI size is not comparable across features.** Where many customers sit at a bin edge
+  (monthly charges cluster at plan prices; tenure is capped at 72 months), a small change moves a
+  whole cluster across an edge, or empties the top tenure bin, and PSI jumps. Those shifts are
+  real, but the PSI value overstates how large they are.
+- **Missing values are very visible.** Training data has almost no nulls, so even a small rise in
+  the share of null `TotalCharges` is flagged.
 
 `make drift-check` (needs the real CSV and `artifacts/`) prints the measured status for a grid of
-controlled shifts, so these statements can be checked rather than taken on trust.
+controlled shifts and the false-alarm rate on clean held-out windows, so these statements can be
+checked rather than taken on trust.
 
 ```bash
 curl "localhost:8000/drift?window=500"
@@ -162,7 +174,7 @@ shift; the output is the same on every run with the same seed. Use a fresh `CHUR
 want earlier traffic out of the log.
 
 ```bash
-make drift-check   # seeds 0-9 must go stable -> significant (exit 1 otherwise), plus the sensitivity grid
+make drift-check   # seeds 0-9 stable -> significant, sensitivity grid, false-alarm rate (exit 1 on failure)
 ```
 
 ## Docker
@@ -212,10 +224,12 @@ Desktop, [Colima](https://github.com/abiosoft/colima) provides the Docker engine
   so model performance drift is not measured, only shifts in inputs and scores.
 - **Drift checks look at one feature at a time.** A change in how features relate to each other
   is not detected, and score drift is not a reliable backstop for it (see above).
-- **Drift sensitivity is uneven across features** (see "What gets detected"), and the thresholds
-  are the fixed bands from the design, not calibrated per feature.
-- **Null `TotalCharges` values are left out of that feature's numeric comparison**, so a change
-  in how often it is missing is not detected.
+- **Drift thresholds rest on a statistical approximation** that assumes independent rows from a
+  stable population. Real traffic with bursts, seasonality or repeat customers will raise more
+  alarms than the 1% budget, and PSI sizes are not comparable across features (see
+  "What gets detected").
+- **Missing values are monitored for numeric features only.** The API requires every
+  categorical field, so those cannot be null.
 - **Out of scope:** cloud deployment, authentication, retraining automation and an end-user
   UI. The API has no authentication; keep it on localhost or a private network.
 - **Dataset provenance.** The data here was converted from IBM's extended export; the row
