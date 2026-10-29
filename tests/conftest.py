@@ -75,6 +75,12 @@ def make_synthetic_df(n: int = 600, seed: int = 0) -> pd.DataFrame:
     return df
 
 
+@pytest.fixture(autouse=True)
+def _no_model_override(monkeypatch) -> None:
+    """Keep a CHURN_MODEL from the developer's shell out of every test."""
+    monkeypatch.delenv("CHURN_MODEL", raising=False)
+
+
 @pytest.fixture
 def synthetic_df() -> pd.DataFrame:
     """Fresh raw synthetic DataFrame (n=600, seed=0) for each test."""
@@ -109,3 +115,37 @@ def trained_artifacts(tmp_path_factory) -> dict:
         "artifact_dir": root / "artifacts",
         "metrics_path": root / "reports" / "metrics.json",
     }
+
+
+VALID_REQUEST = {
+    "SeniorCitizen": 0,
+    "Partner": "Yes",
+    "Dependents": "No",
+    "tenure": 5,
+    "PhoneService": "Yes",
+    "MultipleLines": "No",
+    "InternetService": "Fiber optic",
+    "OnlineSecurity": "No",
+    "OnlineBackup": "Yes",
+    "DeviceProtection": "No",
+    "TechSupport": "No",
+    "StreamingTV": "Yes",
+    "StreamingMovies": "No",
+    "Contract": "Month-to-month",
+    "PaperlessBilling": "Yes",
+    "PaymentMethod": "Electronic check",
+    "MonthlyCharges": 85.5,
+    "TotalCharges": 420.0,
+}
+
+
+@pytest.fixture
+def client(trained_artifacts, tmp_path):
+    """TestClient over create_app with the synthetic artifacts and a temp DB."""
+    from fastapi.testclient import TestClient
+
+    from api.main import create_app
+
+    app = create_app(artifact_dir=trained_artifacts["artifact_dir"], db_path=tmp_path / "p.db")
+    with TestClient(app) as test_client:
+        yield test_client

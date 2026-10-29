@@ -1,0 +1,54 @@
+"""Pydantic request/response models for the serving API (TDD section 9)."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+YesNo = Literal["Yes", "No"]
+InternetAddon = Literal["Yes", "No", "No internet service"]
+
+
+class PredictRequest(BaseModel):
+    """One customer's features. Unknown fields (e.g. customerID, gender) are rejected."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    SeniorCitizen: Literal[0, 1]
+    Partner: YesNo
+    Dependents: YesNo
+    tenure: int = Field(ge=0, le=120)
+    PhoneService: YesNo
+    MultipleLines: Literal["Yes", "No", "No phone service"]
+    InternetService: Literal["DSL", "Fiber optic", "No"]
+    OnlineSecurity: InternetAddon
+    OnlineBackup: InternetAddon
+    DeviceProtection: InternetAddon
+    TechSupport: InternetAddon
+    StreamingTV: InternetAddon
+    StreamingMovies: InternetAddon
+    Contract: Literal["Month-to-month", "One year", "Two year"]
+    PaperlessBilling: YesNo
+    PaymentMethod: Literal[
+        "Electronic check",
+        "Mailed check",
+        "Bank transfer (automatic)",
+        "Credit card (automatic)",
+    ]
+    MonthlyCharges: float = Field(ge=0)
+    TotalCharges: float | None = Field(default=None, ge=0)
+
+
+class PredictResponse(BaseModel):
+    churn_probability: float
+    churn_prediction: bool
+    threshold: float
+    model_name: str
+    model_version: str
+    latency_ms: float
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "unavailable"]
+    model_loaded: bool
+    model_name: str | None
+    model_version: str | None
