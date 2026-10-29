@@ -4,7 +4,7 @@ Technical design document. Companion to `MVP.md` (scope and definition of done).
 
 ## 1. Purpose and non-goals
 
-Build a small, honest, end-to-end ML system: train, evaluate, serve, log, and monitor a churn model. Quality bar is "an interviewer can read the repo, run it in minutes, and every claim in the README is reproducible."
+Build a small, honest, end-to-end ML system: train, evaluate, serve, log, and monitor a churn model. Quality bar is "a reviewer can read the repo, run it in minutes, and every claim in the README is reproducible."
 
 Non-goals: cloud deployment, auth, retraining automation, an end-user UI, state-of-the-art accuracy.
 
@@ -111,7 +111,7 @@ All models consume the preprocessor output.
 | `dummy` | `DummyClassifier(strategy="prior")` | Sanity floor. |
 | `logreg` | `LogisticRegression(max_iter=1000, class_weight="balanced")` | Interpretable reference. |
 | `hgb` | `HistGradientBoostingClassifier` (random_state=SEED) | Expected strong tabular baseline. |
-| `mlp` | PyTorch, see below | The deep learning requirement of the JD. |
+| `mlp` | PyTorch, see below | The deep learning model. |
 
 MLP spec:
 - Architecture: Linear(in, 64) - ReLU - Dropout(0.3) - Linear(64, 32) - ReLU - Dropout(0.3) - Linear(32, 1)
