@@ -1,0 +1,174 @@
+"""Logic behind the drift dashboard: API client, check table, page state and charts.
+
+Kept free of Streamlit calls so it can be tested directly; monitoring/dashboard.py lays it out.
+"""
+
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+import altair as alt
+import pandas as pd
+
+API_URL_ENV = "CHURN_API_URL"
+DEFAULT_API_URL = "http://127.0.0.1:8000"
+STATUS_COLORS = {"significant": "#d03b3b", "moderate": "#fab219", "stable": "#0ca30c"}
+SOURCE_COLORS = {"training": "#b4b2a9", "current window": "#2a78d6"}
+MIN_PLOTTED_RATIO = 0.01  # log axis: keep zero-PSI checks visible
+
+
+@dataclass
+class ApiResult:
+    status: int | None  # None when the API could not be reached
+    body: dict[str, Any] | None
+    error: str | None
+
+
+def default_api_url() -> str:
+    return os.environ.get(API_URL_ENV, DEFAULT_API_URL).rstrip("/")
+
+
+def fetch(base_url: str, path: str, params: dict[str, Any] | None = None) -> ApiResult:
+    """GET a JSON endpoint; HTTP errors keep their status and body, network errors don't."""
+    url = base_url.rstrip("/") + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return ApiResult(response.status, json.loads(response.read()), None)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read())
+        except ValueError:
+            body = None
+        return ApiResult(exc.code, body, None)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return ApiResult(None, None, str(getattr(exc, "reason", exc)))
+
+
+def page_state(health: ApiResult, drift: ApiResult | None) -> str:
+    """One of: unreachable, model_not_loaded, drift_unavailable, insufficient_data, ok."""
+    if health.status is None:
+        return "unreachable"
+    if health.status != 200 or not (health.body or {}).get("model_loaded"):
+        return "model_not_loaded"
+    if drift is None or drift.status != 200 or drift.body is None:
+        return "drift_unavailable"
+    return "insufficient_data" if drift.body["status"] == "insufficient_data" else "ok"
+
+
+def check_rows(report: dict[str, Any]) -> pd.DataFrame:
+    """One row per check, ranked by PSI as a multiple of the check's moderate threshold."""
+    entries = [
+        (f"feature:{name}", name, "feature", entry) for name, entry in report["features"].items()
+    ]
+    entries += [
+        (f"missing:{name}", f"{name} (missing)", "missing values", entry)
+        for name, entry in report["missing"].items()
+    ]
+    if report.get("probability"):
+        entries.append(("score", "Model score", "model score", report["probability"]))
+    rows = [
+        {
+            "key": key,
+            "check": label,
+            "kind": kind,
+            "psi": entry["psi"],
+            "moderate": entry["thresholds"]["moderate"],
+            "significant": entry["thresholds"]["significant"],
+            "ratio": entry["psi"] / entry["thresholds"]["moderate"],
+            "status": entry["status"],
+            "ks_p_value": entry.get("ks_p_value"),
+        }
+        for key, label, kind, entry in entries
+    ]
+    table = pd.DataFrame(rows)
+    return table.sort_values(["ratio", "check"], ascending=[False, True], ignore_index=True)
+
+
+def flagged_count(table: pd.DataFrame) -> int:
+    return int((table["status"] != "stable").sum())
+
+
+def bins_for(report: dict[str, Any], key: str) -> dict[str, list]:
+    """The reference/current bins behind one check (key as in check_rows)."""
+    if key == "score":
+        return report["probability"]["bins"]
+    section, name = key.split(":", 1)
+    return report["features" if section == "feature" else "missing"][name]["bins"]
+
+
+def ratio_chart(table: pd.DataFrame) -> alt.LayerChart:
+    """Horizontal bars of PSI / moderate threshold (log scale) with a rule at 1x = flagged."""
+    plotted = table.assign(
+        plotted=table["ratio"].clip(lower=MIN_PLOTTED_RATIO), base=MIN_PLOTTED_RATIO
+    )
+    order = list(plotted["check"])
+    # Bars start at MIN_PLOTTED_RATIO: a log axis cannot include the default zero baseline.
+    scale = alt.Scale(type="log", zero=False, domainMin=MIN_PLOTTED_RATIO)
+    bars = (
+        alt.Chart(plotted)
+        .mark_bar(cornerRadiusEnd=4, height=14)
+        .encode(
+            x=alt.X("plotted:Q", title="PSI / moderate threshold", scale=scale),
+            x2="base:Q",
+            y=alt.Y(
+                "check:N", sort=order, title=None, axis=alt.Axis(labelLimit=200, labelOverlap=False)
+            ),
+            color=alt.Color(
+                "status:N",
+                scale=alt.Scale(domain=list(STATUS_COLORS), range=list(STATUS_COLORS.values())),
+                legend=alt.Legend(title=None, orient="top"),
+            ),
+            tooltip=[
+                alt.Tooltip("check:N"),
+                alt.Tooltip("status:N"),
+                alt.Tooltip("ratio:Q", format=".2f", title="PSI / threshold"),
+                alt.Tooltip("psi:Q", format=".4f", title="PSI"),
+                alt.Tooltip("moderate:Q", format=".4f"),
+                alt.Tooltip("significant:Q", format=".4f"),
+            ],
+        )
+    )
+    rule = alt.Chart(pd.DataFrame({"x": [1.0]})).mark_rule(strokeWidth=2).encode(x="x:Q")
+    return (bars + rule).properties(height=max(120, 26 * len(plotted)))
+
+
+def bins_chart(bins: dict[str, list]) -> alt.Chart:
+    """Grouped bars: training vs current share per bin or category."""
+    long = pd.DataFrame(
+        [
+            {"bin": label, "source": source, "share": share}
+            for source, key in (("training", "reference"), ("current window", "current"))
+            for label, share in zip(bins["labels"], bins[key], strict=True)
+        ]
+    )
+    return (
+        alt.Chart(long)
+        .mark_bar(cornerRadiusEnd=4)
+        .encode(
+            x=alt.X(
+                "bin:N",
+                sort=list(bins["labels"]),
+                title=None,
+                axis=alt.Axis(labelAngle=-35, labelOverlap=False, labelLimit=140),
+            ),
+            xOffset=alt.XOffset("source:N", sort=list(SOURCE_COLORS)),
+            y=alt.Y("share:Q", title="Share", axis=alt.Axis(format="%")),
+            color=alt.Color(
+                "source:N",
+                scale=alt.Scale(domain=list(SOURCE_COLORS), range=list(SOURCE_COLORS.values())),
+                legend=alt.Legend(title=None, orient="top"),
+            ),
+            tooltip=[
+                alt.Tooltip("bin:N"),
+                alt.Tooltip("source:N"),
+                alt.Tooltip("share:Q", format=".1%"),
+            ],
+        )
+        .properties(height=260)
+    )

@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 TORCH_INDEX := https://download.pytorch.org/whl/cpu
 IMAGE := churn-ml-platform
 
-.PHONY: install train test test-fast lint readme readme-check serve docker-build docker-run drift-demo drift-check
+.PHONY: install train test test-fast lint readme readme-check serve dashboard docker-build docker-run drift-demo drift-check
 
 # Prefers uv (it fetches Python 3.11 itself); falls back to python3.11 + pip.
 install:
@@ -48,6 +48,10 @@ docker-build:
 
 docker-run:
 	docker run --rm -p 127.0.0.1:8000:8000 $(IMAGE)
+
+# Needs the API running (make serve); opens on http://127.0.0.1:8501.
+dashboard:
+	PYTHONPATH=. $(PYTHON) -m streamlit run monitoring/dashboard.py
 
 drift-demo:
 	$(PYTHON) -m monitoring.simulate_drift

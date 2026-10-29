@@ -300,3 +300,52 @@ def test_false_alarm_rate_on_no_drift_windows_is_within_budget() -> None:
     significant = statuses.count("significant") / len(statuses)
     assert flagged <= 0.03, statuses  # budget 1%; 3% allows for Monte Carlo error
     assert significant <= 0.01
+
+
+# ---------- bins for the dashboard drill-down ----------
+
+
+def test_bin_labels_describe_half_open_intervals() -> None:
+    assert drift.bin_labels([1.0, 2.5]) == ["< 1", "[1, 2.5)", ">= 2.5"]
+    assert drift.bin_labels([7.0]) == ["< 7", ">= 7"]
+
+
+def test_report_entries_carry_reference_and_current_bins(reference) -> None:
+    current = _features(1000, seed=5)
+    rng = np.random.default_rng(9)
+    report = drift.drift_report(
+        reference, current, probabilities=rng.beta(2, 5, 1000), model_name="hgb"
+    )
+    num = report["features"]["MonthlyCharges"]["bins"]
+    ref = reference["numeric"]["MonthlyCharges"]
+    assert num["labels"] == drift.bin_labels(ref["edges"])
+    assert num["reference"] == ref["proportions"]
+    np.testing.assert_allclose(
+        num["current"], drift.bin_proportions(current["MonthlyCharges"].to_numpy(), ref["edges"])
+    )
+    cat = report["features"]["Contract"]["bins"]
+    assert cat["labels"] == list(reference["categorical"]["Contract"])
+    assert sum(cat["current"]) == pytest.approx(1.0)
+    miss = report["missing"]["TotalCharges"]["bins"]
+    assert miss["labels"] == ["present", "missing"]
+    assert miss["current"][1] == pytest.approx(report["missing"]["TotalCharges"]["share"])
+    prob = report["probability"]["bins"]
+    assert len(prob["labels"]) == len(prob["reference"]) == len(prob["current"])
+    assert json.dumps(report, allow_nan=False)
+
+
+def test_unseen_categories_get_their_own_bin(reference) -> None:
+    current = _features(1000, seed=5)
+    current["PaymentMethod"] = current["PaymentMethod"].astype(object)
+    current.iloc[:200, current.columns.get_loc("PaymentMethod")] = "Crypto"
+    bins = drift.drift_report(reference, current)["features"]["PaymentMethod"]["bins"]
+    assert bins["labels"][-1] == "(not in training)"
+    assert bins["reference"][-1] == 0.0 and bins["current"][-1] == pytest.approx(0.2)
+
+
+def test_unseen_share_ignores_float_rounding() -> None:
+    tenths = [0.1] * 10
+    assert sum(tenths) < 1.0  # the rounding this guards against
+    assert drift.unseen_share(tenths) == 0.0
+    assert drift.unseen_share([0.5, 0.3]) == pytest.approx(0.2)
+    assert drift.unseen_share([0.6, 0.4000000000000001]) == 0.0

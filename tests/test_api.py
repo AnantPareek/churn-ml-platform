@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from api.main import create_app, request_to_frame
 from api.schemas import PredictRequest
 from src import config, data, registry
-from tests.conftest import VALID_REQUEST, make_synthetic_df, row_to_request
+from tests.conftest import VALID_REQUEST, log_predictions, make_synthetic_df, row_to_request
 
 
 def _payload(**changes) -> dict:
@@ -305,19 +305,6 @@ def _send(c: TestClient, rows) -> None:
         assert c.post("/predict", json=row_to_request(row)).status_code == 200
 
 
-def _log(c: TestClient, rows) -> None:
-    """Fast path: write predictions for `rows` straight into the app's prediction log.
-
-    /predict -> log is covered by its own tests; this skips HTTP for tests about /drift.
-    """
-    serving = c.app.state.serving
-    probs = serving.model.predict_proba(serving.preprocessor.transform(rows))
-    for (_, row), p in zip(rows.iterrows(), probs, strict=True):
-        c.app.state.prediction_log.write(
-            serving.version, row_to_request(row), float(p), p >= serving.threshold, 1.0
-        )
-
-
 def _feature_rows(n: int, seed: int):
     return data.clean(make_synthetic_df(n=n, seed=seed)).drop(columns=[config.TARGET])
 
@@ -335,7 +322,7 @@ def test_drift_insufficient_data_with_few_predictions(client) -> None:
 
 def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
     baseline = _feature_rows(600, seed=2)
-    _log(client, baseline)
+    log_predictions(client, baseline)
     before = client.get("/drift", params={"window": 600}).json()
     assert before["n_samples"] == 600
     assert before["status"] == "stable", before
@@ -343,7 +330,7 @@ def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
     shifted = baseline.copy()
     shifted["MonthlyCharges"] = shifted["MonthlyCharges"] + 40
     shifted["Contract"] = "Month-to-month"
-    _log(client, shifted)
+    log_predictions(client, shifted)
     after = client.get("/drift", params={"window": 600}).json()
     assert after["status"] == "significant"
     assert after["features"]["MonthlyCharges"]["status"] == "significant"
@@ -355,7 +342,7 @@ def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
 
 
 def test_drift_window_limits_rows_and_is_validated(client) -> None:
-    _log(client, _feature_rows(520, seed=3))
+    log_predictions(client, _feature_rows(520, seed=3))
     assert client.get("/drift", params={"window": 499}).json()["status"] == "insufficient_data"
     assert client.get("/drift", params={"window": 520}).json()["n_samples"] == 520
     assert client.get("/drift", params={"window": 0}).status_code == 422
@@ -364,7 +351,7 @@ def test_drift_window_limits_rows_and_is_validated(client) -> None:
 def test_drift_only_counts_the_served_model_version(trained_artifacts, tmp_path) -> None:
     art, db = trained_artifacts["artifact_dir"], tmp_path / "p.db"
     with TestClient(create_app(art, db, model_name="logreg")) as c:
-        _log(c, _feature_rows(210, seed=4))
+        log_predictions(c, _feature_rows(210, seed=4))
         assert c.get("/drift").json()["n_samples"] == 210
     with TestClient(create_app(art, db, model_name="hgb")) as c:
         body = c.get("/drift").json()
@@ -447,7 +434,7 @@ def test_drift_with_outdated_reference_gives_503(trained_artifacts, tmp_path) ->
 
 def test_drift_response_has_thresholds_and_missing_checks(client) -> None:
     rows = _feature_rows(600, seed=2)
-    _log(client, rows)
+    log_predictions(client, rows)
     body = client.get("/drift", params={"window": 600}).json()
     assert (
         body["n_checks"] == 2 * len(config.NUMERIC_FEATURES) + len(config.CATEGORICAL_FEATURES) + 1
@@ -457,12 +444,15 @@ def test_drift_response_has_thresholds_and_missing_checks(client) -> None:
     assert set(body["missing"]) == set(config.NUMERIC_FEATURES)
     assert body["missing"]["TotalCharges"]["status"] == "stable"
     assert set(body["probability"]["thresholds"]) == {"moderate", "significant"}
+    for entry in [*body["features"].values(), *body["missing"].values(), body["probability"]]:
+        bins = entry["bins"]
+        assert len(bins["labels"]) == len(bins["reference"]) == len(bins["current"]) > 1
 
 
 def test_drift_flags_a_client_that_starts_sending_null_total_charges(client) -> None:
     rows = _feature_rows(600, seed=2)
     rows.loc[rows.index[:180], "TotalCharges"] = np.nan  # 30% of requests send null
-    _log(client, rows)
+    log_predictions(client, rows)
     body = client.get("/drift", params={"window": 600}).json()
     assert body["missing"]["TotalCharges"]["share"] == pytest.approx(0.3, abs=0.01)
     assert body["missing"]["TotalCharges"]["status"] == "significant"

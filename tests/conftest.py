@@ -154,3 +154,16 @@ def row_to_request(row: pd.Series) -> dict:
     total = body["TotalCharges"]
     body["TotalCharges"] = None if pd.isna(total) else float(total)
     return body
+
+
+def log_predictions(client, rows: pd.DataFrame) -> None:
+    """Fast path: write predictions for `rows` straight into a TestClient app's prediction log.
+
+    /predict -> log is covered by its own tests; this skips HTTP for tests about /drift.
+    """
+    serving = client.app.state.serving
+    probs = serving.model.predict_proba(serving.preprocessor.transform(rows))
+    for (_, row), p in zip(rows.iterrows(), probs, strict=True):
+        client.app.state.prediction_log.write(
+            serving.version, row_to_request(row), float(p), p >= serving.threshold, 1.0
+        )

@@ -1,0 +1,7 @@
+# Dashboard settings (read by `streamlit run` from the repo root).
+[browser]
+gatherUsageStats = false  # no usage telemetry to Streamlit's servers
+
+[server]
+address = "127.0.0.1"  # local only, like `make serve`
+headless = true

@@ -1,7 +1,7 @@
 # Churn ML Serving Platform
 
-**Status: In Progress.** MVP complete, plus drift monitoring (Milestone 5 of 7). The
-dashboard, CI and model card (Phase 2) are not built yet.
+**Status: In Progress.** MVP complete, plus drift monitoring and its dashboard (Milestone 6
+of 7 in progress). CI and the model card (Phase 2) are not built yet.
 
 Trains a scikit-learn baseline and a PyTorch MLP on the IBM Telco customer-churn data,
 serves the chosen model through a FastAPI service, logs every prediction to SQLite without
@@ -21,6 +21,7 @@ flowchart TD
     API --> LOG["SQLite prediction log<br/>features only, no IDs"]
     LOG -->|"latest predictions"| DRIFT["src/drift.py<br/>PSI + KS vs training reference"]
     DRIFT --> API
+    API -->|"GET /health, /drift"| DASH["monitoring/dashboard.py<br/>Streamlit drift dashboard"]
 ```
 
 Training is an offline CLI. The API loads the saved preprocessor and one model at startup
@@ -176,6 +177,33 @@ want earlier traffic out of the log.
 ```bash
 make drift-check   # seeds 0-9 stable -> significant, sensitivity grid, false-alarm rate (exit 1 on failure)
 ```
+
+## Dashboard
+
+A Streamlit page that shows the `/drift` report. It only reads the API (`GET /health` and
+`GET /drift`); it never writes to the API or opens the prediction log.
+
+```bash
+make serve       # terminal 1: the API
+make drift-demo  # terminal 2 (optional): clean, then shifted demo traffic
+make dashboard   # terminal 3: opens on http://127.0.0.1:8501
+```
+
+- **Top:** a banner with the overall drift status and how many checks are flagged, then the
+  served model and version, rows in the window against the 500-row minimum, and the model-score
+  status (supporting evidence only).
+- **Main chart:** every check's PSI as a multiple of its own moderate threshold, worst first,
+  on a log scale; the line at 1x means flagged. The table under "All checks" has the raw PSI,
+  both thresholds and the KS p-value.
+- **Drill-down:** pick a check to compare its training and current-window shares per bin, per
+  category, or present vs missing.
+- **Problem states:** the API can't be reached, the model isn't loaded, drift reference stats
+  are missing, or there aren't 500 predictions yet (shown as progress).
+
+Set the API address in the sidebar or with `CHURN_API_URL`. `.streamlit/config.toml` keeps the
+page on 127.0.0.1 and turns off Streamlit's usage statistics. Streamlit is a dev dependency and is
+not in the serving Docker image. After editing `monitoring/drift_view.py`, restart
+`make dashboard`; Streamlit reruns the page script on reload but keeps imported modules cached.
 
 ## Docker
 

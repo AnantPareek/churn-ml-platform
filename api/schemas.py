@@ -59,6 +59,14 @@ class Thresholds(BaseModel):
     significant: float
 
 
+class Bins(BaseModel):
+    """Reference (training) and current shares per bin or category."""
+
+    labels: list[str]
+    reference: list[float]
+    current: list[float]
+
+
 class FeatureDrift(BaseModel):
     type: Literal["numeric", "categorical"]
     psi: float
@@ -67,6 +75,7 @@ class FeatureDrift(BaseModel):
     expected_psi_no_drift: float | None
     ks_statistic: float | None = None
     ks_p_value: float | None = None
+    bins: Bins
 
 
 class ProbabilityDrift(BaseModel):
@@ -76,6 +85,7 @@ class ProbabilityDrift(BaseModel):
     expected_psi_no_drift: float | None
     ks_statistic: float | None
     ks_p_value: float | None
+    bins: Bins
 
 
 class MissingDrift(BaseModel):
@@ -84,6 +94,7 @@ class MissingDrift(BaseModel):
     thresholds: Thresholds
     share: float
     reference_share: float
+    bins: Bins
 
 
 class DriftResponse(BaseModel):

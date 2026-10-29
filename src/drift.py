@@ -136,9 +136,34 @@ def ks_numeric(
     return {"statistic": float(result.statistic), "p_value": float(result.pvalue)}
 
 
+UNSEEN_LABEL = "(not in training)"
+
+
+def unseen_share(shares: Sequence[float], tolerance: float = 1e-9) -> float:
+    """Share of rows outside the training categories; float rounding below `tolerance` is 0."""
+    other = 1.0 - float(sum(shares))
+    return other if other > tolerance else 0.0
+
+
+def bin_labels(edges: Sequence[float]) -> list[str]:
+    """Labels for the open-ended bins bin_proportions uses: < e1, [e1, e2), ..., >= ek."""
+    middle = [f"[{a:g}, {b:g})" for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    return [f"< {edges[0]:g}", *middle, f">= {edges[-1]:g}"]
+
+
+def _bins(labels: list[str], reference: Sequence[float], current: Sequence[float]) -> dict:
+    """Reference and current shares per bin, for the dashboard's drill-down."""
+    return {
+        "labels": labels,
+        "reference": [float(v) for v in reference],
+        "current": [float(v) for v in current],
+    }
+
+
 def _numeric_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> dict[str, Any]:
     values = np.asarray(values, dtype=float)
-    value = psi(ref["proportions"], bin_proportions(values, ref["edges"]))
+    current_props = bin_proportions(values, ref["edges"])
+    value = psi(ref["proportions"], current_props)
     ks = ks_numeric(ref["sample"], values)
     n_current = int((~np.isnan(values)).sum())
     n_bins = len(ref["proportions"])
@@ -150,6 +175,7 @@ def _numeric_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> di
         "expected_psi_no_drift": expected_psi_no_drift(n_bins, n_current, ref["n"]),
         "ks_statistic": ks["statistic"],
         "ks_p_value": ks["p_value"],
+        "bins": _bins(bin_labels(ref["edges"]), ref["proportions"], current_props),
     }
 
 
@@ -167,6 +193,7 @@ def _missing_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> di
         "thresholds": thresholds,
         "share": share,
         "reference_share": ref_share,
+        "bins": _bins(["present", "missing"], [1 - ref_share, ref_share], [1 - share, share]),
     }
 
 
@@ -210,15 +237,21 @@ def drift_report(
         cur_props = categorical_proportions(current[col])
         shares = [cur_props.get(k, 0.0) for k in ref_props]
         # Categories never seen in training count as one extra "other" bin (expected share 0).
-        other = max(0.0, 1.0 - sum(shares))
+        other = unseen_share(shares)
         value = psi([*ref_props.values(), 0.0], [*shares, other])
         thresholds = psi_thresholds(len(ref_props), n, reference["n_train"], n_checks)
+        unseen = [UNSEEN_LABEL] if other > 0 else []
         report[col] = {
             "type": "categorical",
             "psi": value,
             "status": psi_status(value, thresholds),
             "thresholds": thresholds,
             "expected_psi_no_drift": expected_psi_no_drift(len(ref_props), n, reference["n_train"]),
+            "bins": _bins(
+                [*ref_props, *unseen],
+                [*ref_props.values(), *([0.0] if unseen else [])],
+                [*shares, *([other] if unseen else [])],
+            ),
         }
 
     prob = None
