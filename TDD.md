@@ -140,13 +140,15 @@ Common interface (`models.py`): every model exposes `predict_proba(X: np.ndarray
   ```
 - `scripts/make_readme_table.py` renders this file to markdown. README numbers come only from this script.
 
-Artifacts (`artifacts/`): `preprocessor.joblib`, `logreg.joblib`, `hgb.joblib`, `mlp.pt`, `model_meta.json` (model name, version, threshold, feature names, trained_at, seed, library versions, MLP args), `reference_stats.json` (section 10). Model version = first 8 chars of a SHA-256 over the artifact bytes.
+Artifacts (`artifacts/`): `preprocessor.joblib`, `logreg.joblib`, `hgb.joblib`, `mlp.pt`, `model_meta.json` (model name, version, threshold, feature names, trained_at, seed, library versions, MLP args), `reference_stats.json` (section 10). Model version = first 8 chars of a SHA-256 over the artifact bytes (preprocessor + that model's file); `reference_version` is the same hash of `reference_stats.json`.
+
+Saving and loading (changed after the bug-hunt audit): training writes every file to a staging directory inside `artifacts/` and then moves them into place with `model_meta.json` last, so a crash while writing leaves the previous artifacts untouched. At startup the API recomputes the served model's version from the files and refuses to serve (503) if it does not match `model_meta.json`; `/drift` likewise needs `reference_stats.json` to match `reference_version`. A crash during the final moves, or a file copied in from another run, therefore gives 503 instead of a silently mismatched model.
 
 ## 9. Serving API
 
 App factory `create_app(artifact_dir=None, db_path=None)` so tests can inject temp paths. Defaults come from env vars `CHURN_ARTIFACT_DIR` (`artifacts`) and `CHURN_DB_PATH` (`logs/predictions.db`). Artifacts load once at startup (lifespan), not per request.
 
-`GET /health` returns `{"status": "ok", "model_loaded": true, "model_name": "...", "model_version": "..."}`. If artifacts are missing, the app starts but `/health` returns 503 with `model_loaded: false` and `/predict` returns 503.
+`GET /health` returns `{"status": "ok", "model_loaded": true, "model_name": "...", "model_version": "...", "prediction_log": "ok", "log_write_failures": 0}`. If artifacts are missing, corrupt or do not match `model_meta.json`, the app starts but `/health` returns 503 with `model_loaded: false` and `/predict` returns 503. `prediction_log` is `failing` when the last log write failed or the log path is not writable; serving is unaffected.
 
 `POST /predict` request (`extra="forbid"`, so unknown fields such as `customerID` are rejected with 422):
 
@@ -160,8 +162,8 @@ App factory `create_app(artifact_dir=None, db_path=None)` so tests can inject te
 | Contract | "Month-to-month" / "One year" / "Two year" |
 | PaymentMethod | "Electronic check" / "Mailed check" / "Bank transfer (automatic)" / "Credit card (automatic)" |
 | tenure | int, 0 to 120 |
-| MonthlyCharges | float, >= 0 |
-| TotalCharges | float >= 0, optional (null allowed) |
+| MonthlyCharges | float, 0 to 1,000 |
+| TotalCharges | float, 0 to 120,000, optional (null allowed) |
 
 Response:
 ```json
@@ -169,7 +171,9 @@ Response:
  "model_name": "mlp", "model_version": "ab12cd34", "latency_ms": 0.0}
 ```
 
-Errors: 422 for validation (default FastAPI), 503 if model not loaded. No stack traces in responses.
+The charge bounds sit well above the training maxima (about 119 and 8,685) and keep every accepted input inside float32, so every accepted request gets a finite score. If a model still returns a score outside [0, 1], the API returns 500 "The model returned an invalid score" and logs nothing.
+
+Errors: 422 for validation (default FastAPI), 413 for bodies over 64 KiB, 503 if model not loaded. No stack traces in responses.
 
 ## 10. Prediction logging
 
@@ -178,6 +182,8 @@ SQLite table `predictions(id INTEGER PK, ts TEXT ISO-8601 UTC, model_version TEX
 - No customer identifiers are ever stored (the API rejects them).
 - A logging failure must not fail the request: catch, log a warning, still return the prediction.
 - Use a fresh connection per write (or a lock) to stay thread-safe; keep it simple.
+- A write waits at most 1 s for a lock (SQLite's default is 5 s), then is dropped and counted; `/health` reports the count.
+- `/drift` validates each row it reads against the request schema; rows that fail (invalid JSON, a value the API would reject, a score outside [0, 1]) are skipped, counted in `n_skipped` and logged as a warning, never a 500.
 
 ## 11. Drift monitoring (Phase 2)
 

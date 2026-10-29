@@ -5,6 +5,7 @@ It only reads the API (GET /health and /drift); it never writes or reads the log
 
 import streamlit as st
 
+from api.schemas import DriftResponse
 from monitoring import drift_view
 from src import config
 
@@ -41,6 +42,18 @@ if state == "model_not_loaded":
         "then restart the API."
     )
     st.stop()
+if state == "bad_response":
+    st.error(
+        f"{drift_view.response_problem(health, drift_result)} Check that the API runs the same "
+        "version of this code as the dashboard: restart `make serve`, or rebuild the Docker image."
+    )
+    st.stop()
+if state == "drift_failed":
+    st.error(
+        f"The /drift request failed ({drift_result.error if drift_result else 'not sent'}). "
+        "The API may be overloaded or restarting; check its log and press Refresh."
+    )
+    st.stop()
 if state == "drift_unavailable":
     detail = (drift_result.body or {}).get("detail", "no details") if drift_result else ""
     st.warning(
@@ -49,8 +62,23 @@ if state == "drift_unavailable":
     )
     st.stop()
 
-report = drift_result.body
+if health.body.get("prediction_log") == "failing":
+    st.warning(
+        "The API can't write its prediction log "
+        f"({health.body.get('log_write_failures') or 0} failed writes so far). Drift only sees "
+        "logged predictions, so this report may be out of date; see the API's log."
+    )
+
+report = DriftResponse.model_validate(drift_result.body).model_dump()
+if report["n_skipped"]:
+    st.warning(
+        f"{report['n_skipped']} unreadable rows in the prediction log were skipped; "
+        "see the API's log."
+    )
 table = drift_view.check_rows(report) if state == "ok" else None
+if table is not None and table.empty:
+    st.warning("The drift report has no checks to show.")
+    st.stop()
 
 if table is not None:
     banner = {"significant": st.error, "moderate": st.warning, "stable": st.success}
@@ -74,7 +102,7 @@ with score:
 if state == "insufficient_data":
     n, needed = report["n_samples"], report["min_samples"]
     st.info(f"Not enough data yet: {n} of {needed} predictions in the window.")
-    st.progress(min(n / needed, 1.0))
+    st.progress(min(n / needed, 1.0) if needed > 0 else 1.0)
     st.stop()
 
 st.subheader("PSI as a multiple of each check's threshold")

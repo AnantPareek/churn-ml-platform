@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         raw = data.load_raw(config.RAW_DATA_PATH)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         sys.exit(f"error: {exc}")
     _, _, (X_test, _) = data.split(data.clean(raw))
     baseline = sample_baseline(X_test, args.n, args.seed)

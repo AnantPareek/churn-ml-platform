@@ -54,6 +54,10 @@ def test_model_meta_contents(trained_artifacts) -> None:
     assert meta["mlp_args"]["in_dim"] == len(meta["feature_names"])
     assert {"python", "numpy", "pandas", "sklearn", "torch"} <= set(meta["library_versions"])
     assert "trained_at" in meta
+    art = trained_artifacts["artifact_dir"]
+    assert meta["reference_version"] == registry.model_version([art / registry.REFERENCE_FILE])
+    for name in config.SERVING_CANDIDATES:
+        registry.verify_model(art, name, meta)
 
 
 def test_threshold_comes_from_validation_not_test(trained_artifacts) -> None:
@@ -127,3 +131,48 @@ def test_reference_stats_come_from_train_and_val(trained_artifacts) -> None:
         sample = ref["probability"][name]["sample"]
         assert set(np.round(sample, 10)) <= set(np.round(p_val, 10))
         assert not set(np.round(sample, 10)) <= set(np.round(p_test, 10))
+
+
+def _bad_csv(kind: str, path) -> None:
+    from tests.conftest import make_synthetic_df
+
+    df = make_synthetic_df(n=300, seed=3)
+    if kind == "empty":
+        path.write_bytes(b"")
+    elif kind == "latin1":
+        df.loc[0, "Partner"] = "Jé"
+        df.to_csv(path, index=False, encoding="latin-1")
+    elif kind == "text_in_tenure":
+        df.astype({"tenure": object}).assign(tenure="ten").to_csv(path, index=False)
+    elif kind == "one_class":
+        df.assign(Churn="No").to_csv(path, index=False)
+    elif kind == "one_row":
+        df.head(1).to_csv(path, index=False)
+    elif kind == "header_only":
+        df.head(0).to_csv(path, index=False)
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("empty", "empty"),
+        ("latin1", "UTF-8"),
+        ("text_in_tenure", "tenure"),
+        ("one_class", "churned and not-churned"),
+        ("one_row", "at least"),
+        ("header_only", "at least"),
+    ],
+)
+def test_main_bad_dataset_exits_with_clear_message(
+    tmp_path, monkeypatch, capsys, kind, message
+) -> None:
+    path = tmp_path / "telco_churn.csv"
+    _bad_csv(kind, path)
+    monkeypatch.setattr(config, "RAW_DATA_PATH", path)
+    monkeypatch.setattr(config, "ARTIFACT_DIR", tmp_path / "artifacts")
+    with pytest.raises(SystemExit) as exc:
+        train.main()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and message in err and "Traceback" not in err
+    assert not (tmp_path / "artifacts").exists()

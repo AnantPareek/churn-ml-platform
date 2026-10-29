@@ -13,12 +13,16 @@ from typing import Any
 
 import altair as alt
 import pandas as pd
+from pydantic import BaseModel, ValidationError
+
+from api.schemas import DriftResponse, HealthResponse
 
 API_URL_ENV = "CHURN_API_URL"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 STATUS_COLORS = {"significant": "#d03b3b", "moderate": "#fab219", "stable": "#0ca30c"}
 SOURCE_COLORS = {"training": "#b4b2a9", "current window": "#2a78d6"}
 MIN_PLOTTED_RATIO = 0.01  # log axis: keep zero-PSI checks visible
+CHECK_COLUMNS = ["key", "check", "kind", "psi", "moderate", "significant", "ratio", "status"]
 
 
 @dataclass
@@ -50,14 +54,45 @@ def fetch(base_url: str, path: str, params: dict[str, Any] | None = None) -> Api
         return ApiResult(None, None, str(getattr(exc, "reason", exc)))
 
 
+def _schema_problem(schema: type[BaseModel], path: str, result: ApiResult) -> str | None:
+    """Why a 200 response does not match the API's response schema, or None if it does."""
+    if result.body is None:
+        return f"The API's {path} response is not JSON."
+    try:
+        schema.model_validate(result.body)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        where = ".".join(str(part) for part in error["loc"]) or "body"
+        return f"The API returned an unexpected {path} response ({where}: {error['msg']})."
+    return None
+
+
+def response_problem(health: ApiResult, drift: ApiResult | None) -> str | None:
+    """The first /health or /drift response that does not match its schema, or None."""
+    if health.status == 200:
+        problem = _schema_problem(HealthResponse, "/health", health)
+        if problem or drift is None or drift.status != 200:
+            return problem
+        return _schema_problem(DriftResponse, "/drift", drift)
+    return None
+
+
 def page_state(health: ApiResult, drift: ApiResult | None) -> str:
-    """One of: unreachable, model_not_loaded, drift_unavailable, insufficient_data, ok."""
+    """One of: unreachable, model_not_loaded, bad_response, drift_failed, drift_unavailable,
+    insufficient_data, ok."""
     if health.status is None:
         return "unreachable"
-    if health.status != 200 or not (health.body or {}).get("model_loaded"):
+    body = health.body if isinstance(health.body, dict) else {}
+    if health.status != 200 or not body.get("model_loaded"):
         return "model_not_loaded"
-    if drift is None or drift.status != 200 or drift.body is None:
+    if _schema_problem(HealthResponse, "/health", health):
+        return "bad_response"
+    if drift is None or drift.status is None:
+        return "drift_failed"
+    if drift.status != 200:
         return "drift_unavailable"
+    if _schema_problem(DriftResponse, "/drift", drift):
+        return "bad_response"
     return "insufficient_data" if drift.body["status"] == "insufficient_data" else "ok"
 
 
@@ -86,7 +121,7 @@ def check_rows(report: dict[str, Any]) -> pd.DataFrame:
         }
         for key, label, kind, entry in entries
     ]
-    table = pd.DataFrame(rows)
+    table = pd.DataFrame(rows, columns=[*CHECK_COLUMNS, "ks_p_value"])
     return table.sort_values(["ratio", "check"], ascending=[False, True], ignore_index=True)
 
 

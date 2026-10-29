@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         df = data.clean(data.load_raw(config.RAW_DATA_PATH))
         art = config.ARTIFACT_DIR
         meta, reference = registry.load_meta(art), registry.load_reference(art)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     _, _, (X_test, _) = data.split(df)

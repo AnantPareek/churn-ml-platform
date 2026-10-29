@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src import config
+
 YesNo = Literal["Yes", "No"]
 InternetAddon = Literal["Yes", "No", "No internet service"]
 
@@ -12,7 +14,8 @@ class PredictRequest(BaseModel):
     """One customer's features. Unknown fields (e.g. customerID, gender) are rejected.
 
     Strict mode: numeric fields take JSON numbers only (no booleans or numeric strings);
-    integer fields reject floats, while float fields still accept integers.
+    integer fields reject floats, while float fields still accept integers. Charges have
+    upper bounds well above the training data, so every accepted value gives a finite score.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
@@ -20,7 +23,7 @@ class PredictRequest(BaseModel):
     SeniorCitizen: int = Field(ge=0, le=1)  # strict int: Literal[0, 1] would accept True and 1.0
     Partner: YesNo
     Dependents: YesNo
-    tenure: int = Field(ge=0, le=120)
+    tenure: int = Field(ge=0, le=config.MAX_TENURE)
     PhoneService: YesNo
     MultipleLines: Literal["Yes", "No", "No phone service"]
     InternetService: Literal["DSL", "Fiber optic", "No"]
@@ -38,8 +41,8 @@ class PredictRequest(BaseModel):
         "Bank transfer (automatic)",
         "Credit card (automatic)",
     ]
-    MonthlyCharges: float = Field(ge=0)
-    TotalCharges: float | None = Field(default=None, ge=0)
+    MonthlyCharges: float = Field(ge=0, le=config.MAX_MONTHLY_CHARGES)
+    TotalCharges: float | None = Field(default=None, ge=0, le=config.MAX_TOTAL_CHARGES)
 
 
 class PredictResponse(BaseModel):
@@ -100,6 +103,7 @@ class MissingDrift(BaseModel):
 class DriftResponse(BaseModel):
     status: Literal["stable", "moderate", "significant", "insufficient_data"]
     n_samples: int
+    n_skipped: int = 0  # log rows in the window that could not be read (not in n_samples)
     min_samples: int
     window: int
     model_name: str
@@ -115,3 +119,6 @@ class HealthResponse(BaseModel):
     model_loaded: bool
     model_name: str | None
     model_version: str | None
+    # Optional so the dashboard still accepts an API from before these fields existed.
+    prediction_log: Literal["ok", "failing"] | None = None
+    log_write_failures: int | None = None

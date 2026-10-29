@@ -47,6 +47,7 @@ def run_training(
 ) -> dict[str, Any]:
     """Clean, split, fit, select on val, report once on test, save artifacts and metrics."""
     df = data.clean(raw)
+    data.check_trainable(df)
     (X_tr_df, y_tr), (X_va_df, y_va), (X_te_df, y_te) = data.split(df, random_state=seed)
     y_tr, y_va, y_te = y_tr.to_numpy(), y_va.to_numpy(), y_te.to_numpy()
 
@@ -90,13 +91,16 @@ def run_training(
         "library_versions": _library_versions(),
         "mlp_args": fitted["mlp"].net.init_args,
     }
-    registry.save_artifacts(
-        artifact_dir, pre, {name: fitted[name] for name in config.SERVING_CANDIDATES}, meta
-    )
     reference = drift.build_reference(
         X_tr_df, {name: val_probs[name] for name in config.SERVING_CANDIDATES}, seed
     )
-    registry.save_reference(artifact_dir, reference)
+    registry.save_artifacts(
+        artifact_dir,
+        pre,
+        {name: fitted[name] for name in config.SERVING_CANDIDATES},
+        meta,
+        reference,
+    )
 
     metrics = {
         "seed": seed,
@@ -117,10 +121,11 @@ def run_training(
 def main() -> None:
     try:
         raw = data.load_raw(config.RAW_DATA_PATH)
-    except FileNotFoundError as exc:
+        data.check_trainable(data.clean(raw))  # fail before any training work
+    except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
-    metrics = run_training(raw)
+    metrics = run_training(raw, config.ARTIFACT_DIR, config.METRICS_PATH)
     print(f"Serving model: {metrics['serving_model']} (threshold {metrics['threshold']:.3f})")
     for name, entry in metrics["models"].items():
         val, test = entry["val"], entry["test"]

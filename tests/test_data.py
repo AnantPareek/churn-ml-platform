@@ -100,3 +100,74 @@ def test_split_is_deterministic_for_seed(synthetic_df: pd.DataFrame) -> None:
         assert X_a.index.equals(X_b.index)
     other = _split(synthetic_df, seed=7)
     assert not np.array_equal(first[0][0].index, other[0][0].index)
+
+
+def test_load_raw_empty_file_gives_clear_message(tmp_path) -> None:
+    path = tmp_path / "telco_churn.csv"
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match="empty"):
+        data.load_raw(path)
+
+
+def test_load_raw_non_utf8_file_gives_clear_message(tmp_path, synthetic_df) -> None:
+    synthetic_df.loc[0, "Partner"] = "Jé"
+    path = tmp_path / "telco_churn.csv"
+    synthetic_df.to_csv(path, index=False, encoding="latin-1")
+    with pytest.raises(ValueError, match="UTF-8"):
+        data.load_raw(path)
+
+
+def test_load_raw_accepts_windows_line_endings(tmp_path, synthetic_df) -> None:
+    path = tmp_path / "telco_churn.csv"
+    path.write_bytes(synthetic_df.to_csv(index=False).replace("\n", "\r\n").encode())
+    assert len(data.clean(data.load_raw(path))) == len(synthetic_df)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("tenure", "ten"), ("tenure", " "), ("MonthlyCharges", "abc"), ("SeniorCitizen", "yes")],
+)
+def test_clean_non_numeric_value_raises_clear_error(synthetic_df, column, value) -> None:
+    df = synthetic_df.astype({column: object})
+    df.loc[[3, 7], column] = value
+    with pytest.raises(ValueError, match=rf"{column}.*2 missing or non-numeric"):
+        data.clean(df)
+
+
+def test_clean_senior_citizen_outside_0_1_raises(synthetic_df) -> None:
+    synthetic_df.loc[0, "SeniorCitizen"] = 2
+    with pytest.raises(ValueError, match="SeniorCitizen"):
+        data.clean(synthetic_df)
+
+
+def test_clean_numeric_strings_are_converted(synthetic_df) -> None:
+    df = synthetic_df.astype({"tenure": str, "MonthlyCharges": str})
+    cleaned = data.clean(df)
+    assert pd.api.types.is_integer_dtype(cleaned["tenure"])
+    assert pd.api.types.is_float_dtype(cleaned["MonthlyCharges"])
+
+
+def test_check_trainable_rejects_a_single_class(synthetic_df) -> None:
+    df = data.clean(synthetic_df.assign(Churn="No"))
+    with pytest.raises(ValueError, match="churned and not-churned"):
+        data.check_trainable(df)
+
+
+def test_check_trainable_rejects_too_few_rows(synthetic_df) -> None:
+    df = data.clean(synthetic_df.head(config.MIN_TRAINING_ROWS - 1))
+    with pytest.raises(ValueError, match=f"at least {config.MIN_TRAINING_ROWS}"):
+        data.check_trainable(df)
+
+
+def test_check_trainable_minimum_still_splits(synthetic_df) -> None:
+    df = data.clean(synthetic_df).sort_values(config.TARGET, ascending=False)
+    n_pos = config.MIN_ROWS_PER_CLASS
+    df = pd.concat(
+        [
+            df[df[config.TARGET] == 1].head(n_pos),
+            df[df[config.TARGET] == 0].head(config.MIN_TRAINING_ROWS - n_pos),
+        ]
+    )
+    data.check_trainable(df)  # does not raise
+    (_, y_tr), (_, y_va), (_, y_te) = data.split(df)
+    assert all(y.sum() >= 1 for y in (y_tr, y_va, y_te))

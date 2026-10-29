@@ -99,26 +99,45 @@ def test_charts_build_from_a_real_report(client) -> None:
     assert bins["encoding"]["x"]["axis"]["labelOverlap"] is False  # every bin keeps its label
 
 
+HEALTH_OK = {
+    "status": "ok",
+    "model_loaded": True,
+    "model_name": "mlp",
+    "model_version": "abcd1234",
+    "prediction_log": "ok",
+    "log_write_failures": 0,
+}
+INSUFFICIENT = {
+    "status": "insufficient_data",
+    "n_samples": 3,
+    "min_samples": 500,
+    "window": 500,
+    "model_name": "mlp",
+    "model_version": "abcd1234",
+    "n_checks": 0,
+    "features": {},
+    "missing": {},
+    "probability": None,
+}
+OK = drift_view.ApiResult(200, HEALTH_OK, None)
+
+
 @pytest.mark.parametrize(
     ("health", "drift_result", "state"),
     [
         (drift_view.ApiResult(None, None, "refused"), None, "unreachable"),
         (drift_view.ApiResult(503, {"model_loaded": False}, None), None, "model_not_loaded"),
         (
-            drift_view.ApiResult(200, {"model_loaded": True}, None),
+            OK,
             drift_view.ApiResult(503, {"detail": "Drift reference stats not available"}, None),
             "drift_unavailable",
         ),
-        (
-            drift_view.ApiResult(200, {"model_loaded": True}, None),
-            drift_view.ApiResult(200, {"status": "insufficient_data"}, None),
-            "insufficient_data",
-        ),
-        (
-            drift_view.ApiResult(200, {"model_loaded": True}, None),
-            drift_view.ApiResult(200, {"status": "stable"}, None),
-            "ok",
-        ),
+        (OK, drift_view.ApiResult(None, None, "timed out"), "drift_failed"),
+        (OK, drift_view.ApiResult(200, INSUFFICIENT, None), "insufficient_data"),
+        (OK, drift_view.ApiResult(200, {**INSUFFICIENT, "status": "stable"}, None), "ok"),
+        (OK, drift_view.ApiResult(200, {"status": "stable"}, None), "bad_response"),
+        (OK, drift_view.ApiResult(200, None, None), "bad_response"),
+        (drift_view.ApiResult(200, {"model_loaded": True}, None), None, "bad_response"),
     ],
 )
 def test_page_state(health, drift_result, state) -> None:
@@ -235,3 +254,114 @@ def test_fetch_against_a_real_http_server(local_server) -> None:
     assert down.status == 503 and down.body == {"detail": "Model not loaded"}
     broken = drift_view.fetch(local_server, "/broken")
     assert broken.status == 500 and broken.body is None
+
+
+# ---------- unexpected API responses (bug-hunt C2) ----------
+
+
+def _fixed_fetch(health: dict | list | None, drift_body, drift_status: int = 200, error=None):
+    def fetch(base_url: str, path: str, params: dict | None = None) -> drift_view.ApiResult:
+        if path == "/health":
+            return drift_view.ApiResult(200, health, None)
+        return drift_view.ApiResult(drift_status if error is None else None, drift_body, error)
+
+    return fetch
+
+
+def _real_report(client) -> dict:
+    log_predictions(client, _shifted(_rows(600, seed=2)))
+    return client.get("/drift", params={"window": 500}).json()
+
+
+def _mutated(report: dict, kind: str):
+    import copy
+
+    r = copy.deepcopy(report)
+    if kind == "list":
+        return []
+    if kind == "missing_features":
+        r.pop("features")
+    elif kind == "missing_status":
+        r.pop("status")
+    elif kind == "null_psi":
+        r["features"]["Contract"]["psi"] = None
+    elif kind == "null_thresholds":
+        r["features"]["tenure"]["thresholds"] = None
+    elif kind == "no_bins":  # an API from before the dashboard existed
+        r["features"]["Contract"].pop("bins")
+    elif kind == "unknown_status":
+        r["status"] = "catastrophic"
+    return r
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [
+        ("list", "body"),
+        ("missing_features", "features"),
+        ("missing_status", "status"),
+        ("null_psi", "features.Contract.psi"),
+        ("null_thresholds", "features.tenure.thresholds"),
+        ("no_bins", "features.Contract.bins"),
+        ("unknown_status", "status"),
+    ],
+)
+def test_page_explains_an_unexpected_drift_response(client, monkeypatch, kind, field) -> None:
+    report = _real_report(client)
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, _mutated(report, kind)))
+    errors = " ".join(e.value for e in at.error)
+    assert "unexpected /drift response" in errors and field in errors
+
+
+def test_page_explains_an_unexpected_health_response(monkeypatch) -> None:
+    health = {k: v for k, v in HEALTH_OK.items() if k != "model_name"}
+    at = _run_page(monkeypatch, _fixed_fetch(health, INSUFFICIENT))
+    errors = " ".join(e.value for e in at.error)
+    assert "unexpected /health response" in errors and "model_name" in errors
+
+
+def test_page_explains_a_non_json_drift_response(monkeypatch) -> None:
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, None))
+    assert "not JSON" in " ".join(e.value for e in at.error)
+
+
+def test_page_explains_a_failed_drift_request(monkeypatch) -> None:
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, None, error="timed out"))
+    text = " ".join(e.value for e in at.error)
+    assert "/drift request failed" in text and "timed out" in text
+    assert "retrain" not in text
+
+
+def test_page_with_a_report_without_checks(monkeypatch) -> None:
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, {**INSUFFICIENT, "status": "stable"}))
+    assert "no checks" in _texts(at)
+
+
+def test_page_with_zero_minimum_samples(monkeypatch) -> None:
+    body = {**INSUFFICIENT, "n_samples": 0, "min_samples": 0}
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, body))
+    assert len(at.get("progress")) == 1
+
+
+def test_page_warns_when_the_prediction_log_is_failing(monkeypatch) -> None:
+    health = {**HEALTH_OK, "prediction_log": "failing", "log_write_failures": 7}
+    at = _run_page(monkeypatch, _fixed_fetch(health, INSUFFICIENT))
+    warning = " ".join(w.value for w in at.warning)
+    assert "prediction log" in warning and "7" in warning
+
+
+def test_page_reports_skipped_log_rows(client, monkeypatch) -> None:
+    report = {**_real_report(client), "n_skipped": 4}
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, report))
+    assert "4 unreadable" in " ".join(w.value for w in at.warning)
+
+
+def test_page_accepts_an_api_without_log_health_fields(client, monkeypatch) -> None:
+    # An API from before these fields existed (e.g. an older Docker image) still works.
+    health = {
+        k: v for k, v in HEALTH_OK.items() if k not in {"prediction_log", "log_write_failures"}
+    }
+    report = _real_report(client)
+    report.pop("n_skipped")
+    at = _run_page(monkeypatch, _fixed_fetch(health, report))
+    assert len(at.error) == 1 and "Drift status" in at.error[0].value

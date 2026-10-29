@@ -1,6 +1,7 @@
-"""FastAPI service: GET /health, POST /predict. Run with `uvicorn api.main:app`."""
+"""FastAPI service: GET /health, POST /predict, GET /drift. Run with `uvicorn api.main:app`."""
 
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -15,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sklearn.compose import ColumnTransformer
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.prediction_log import PredictionLog
 from api.schemas import DriftResponse, HealthResponse, PredictRequest, PredictResponse
@@ -41,13 +43,17 @@ class ServingModel:
 
 
 def load_serving_model(artifact_dir: Path, model_name: str | None = None) -> ServingModel:
-    """Load the preprocessor and one model; name defaults to CHURN_MODEL, then model_meta.json."""
+    """Load the preprocessor and one model; name defaults to CHURN_MODEL, then model_meta.json.
+
+    Raises registry.ArtifactMismatchError if the files are not the ones meta was written for.
+    """
     meta = registry.load_meta(artifact_dir)
     name = model_name or os.environ.get(config.MODEL_ENV_VAR) or meta["model_name"]
     if name not in config.SERVING_CANDIDATES:
         raise UnknownModelError(
             f"{config.MODEL_ENV_VAR}={name!r} is not one of {config.SERVING_CANDIDATES}"
         )
+    registry.verify_model(artifact_dir, name, meta)
     return ServingModel(
         preprocessor=registry.load_preprocessor(artifact_dir),
         model=registry.load_model(artifact_dir, name, meta),
@@ -65,6 +71,49 @@ def request_to_frame(req: PredictRequest) -> pd.DataFrame:
     return pd.DataFrame([row], columns=config.NUMERIC_FEATURES + config.CATEGORICAL_FEATURES)
 
 
+def load_drift_reference(artifact_dir: Path) -> dict:
+    """Reference stats checked against model_meta.json and the fields /drift needs."""
+    expected = registry.load_meta(artifact_dir).get("reference_version")
+    if expected is None:
+        raise ValueError("model_meta.json has no reference_version (older artifacts); retrain")
+    reference = registry.load_reference(artifact_dir, expected)
+    drift.validate_reference(reference)
+    return reference
+
+
+class BodySizeLimit:
+    """ASGI middleware: 413 for request bodies over `max_bytes`, chunked or not."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope["headers"]).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.max_bytes):
+            response = JSONResponse(status_code=413, content={"detail": TOO_LARGE})
+            await response(scope, receive, send)
+            return
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:  # FastAPI re-raises this as a 413 response
+                    raise HTTPException(status_code=413, detail=TOO_LARGE)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+TOO_LARGE = "Request body too large"
+
+
 def create_app(
     artifact_dir: Path | str | None = None,
     db_path: Path | str | None = None,
@@ -80,6 +129,9 @@ def create_app(
             app.state.serving = load_serving_model(artifact_dir, model_name)
         except UnknownModelError:
             raise
+        except registry.ArtifactMismatchError as exc:
+            logger.warning("Model artifacts could not be loaded (%s); serving 503.", exc)
+            app.state.serving = None
         except FileNotFoundError as exc:
             logger.warning("Model artifacts could not be loaded (%s); serving 503.", exc)
             app.state.serving = None
@@ -89,15 +141,20 @@ def create_app(
         app.state.reference = None
         if app.state.serving is not None:
             try:
-                reference = registry.load_reference(artifact_dir)
-                drift.validate_reference(reference)
-                app.state.reference = reference
+                app.state.reference = load_drift_reference(artifact_dir)
             except (OSError, ValueError) as exc:
                 logger.warning("Drift reference stats not loaded (%s); /drift serving 503.", exc)
         yield
 
     app = FastAPI(title="Churn prediction API", lifespan=lifespan)
+    app.add_middleware(BodySizeLimit, max_bytes=config.MAX_REQUEST_BYTES)
     app.state.prediction_log = prediction_log
+
+    def log_health() -> dict:
+        return {
+            "prediction_log": prediction_log.status(),
+            "log_write_failures": prediction_log.write_failures,
+        }
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -114,17 +171,29 @@ def create_app(
         serving: ServingModel | None = request.app.state.serving
         if serving is None:
             body = HealthResponse(
-                status="unavailable", model_loaded=False, model_name=None, model_version=None
+                status="unavailable",
+                model_loaded=False,
+                model_name=None,
+                model_version=None,
+                **log_health(),
             )
             return JSONResponse(status_code=503, content=body.model_dump())
         return HealthResponse(
-            status="ok", model_loaded=True, model_name=serving.name, model_version=serving.version
+            status="ok",
+            model_loaded=True,
+            model_name=serving.name,
+            model_version=serving.version,
+            **log_health(),
         )
 
     @app.post(
         "/predict",
         response_model=PredictResponse,
-        responses={503: {"description": "Model not loaded"}},
+        responses={
+            413: {"description": "Request body too large"},
+            500: {"description": "The model returned an invalid score"},
+            503: {"description": "Model not loaded"},
+        },
     )
     def predict(req: PredictRequest, request: Request) -> PredictResponse:
         serving: ServingModel | None = request.app.state.serving
@@ -135,6 +204,10 @@ def create_app(
         frame = request_to_frame(req)
         probability = float(serving.model.predict_proba(serving.preprocessor.transform(frame))[0])
         latency_ms = (time.perf_counter() - start) * 1000.0
+        if not (math.isfinite(probability) and 0.0 <= probability <= 1.0):
+            # The input bounds should make this impossible; never return or log a bad score.
+            logger.error("Model %s returned an invalid score: %r", serving.name, probability)
+            raise HTTPException(status_code=500, detail="The model returned an invalid score")
         prediction = probability >= serving.threshold
 
         try:
@@ -172,11 +245,15 @@ def create_app(
                 detail="Drift reference stats not available; retrain to create them",
             )
         try:
-            rows = request.app.state.prediction_log.recent(window, serving.version)
+            rows, n_skipped = request.app.state.prediction_log.recent(window, serving.version)
         except (sqlite3.Error, OSError) as exc:
             logger.warning("Prediction log read failed: %s", exc)
             raise HTTPException(status_code=503, detail="Prediction log unavailable") from exc
 
+        if n_skipped:
+            logger.warning(
+                "Skipped %d unreadable prediction log rows in the /drift window", n_skipped
+            )
         columns = config.NUMERIC_FEATURES + config.CATEGORICAL_FEATURES
         current = pd.DataFrame([features for features, _ in rows], columns=columns)
         report = drift.drift_report(
@@ -186,7 +263,11 @@ def create_app(
             model_name=serving.name,
         )
         return DriftResponse(
-            window=window, model_name=serving.name, model_version=serving.version, **report
+            window=window,
+            n_skipped=n_skipped,
+            model_name=serving.name,
+            model_version=serving.version,
+            **report,
         )
 
     return app

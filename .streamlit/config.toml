@@ -2,6 +2,9 @@
 [browser]
 gatherUsageStats = false  # no usage telemetry to Streamlit's servers
 
+[client]
+showErrorDetails = "none"  # tracebacks go to the console, never to the page
+
 [server]
 address = "127.0.0.1"  # local only, like `make serve`
 headless = true

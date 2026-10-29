@@ -36,3 +36,20 @@ def test_dockerignore_keeps_data_and_logs_out_of_the_context() -> None:
     ignored = set(_read(".dockerignore").split())
     assert {"data/", "logs/", ".venv/", "*.db", ".git/"} <= ignored
     assert "artifacts/" not in ignored
+
+
+def test_make_train_regenerates_the_readme_table() -> None:
+    # Retraining changes the latency numbers, so `make train` must refresh the README table
+    # or `make readme-check` and the README test fail after every retrain (bug-hunt R3).
+    target = re.search(r"^train:\n((?:\t.*\n)+)", _read("Makefile"), re.M)
+    assert target and "src.train" in target.group(1)
+    assert "scripts.make_readme_table" in target.group(1)
+
+
+def test_dashboard_hides_tracebacks_in_the_browser() -> None:
+    import tomllib
+
+    settings = tomllib.loads(_read(".streamlit/config.toml"))
+    assert settings["client"]["showErrorDetails"] == "none"
+    assert settings["server"]["address"] == "127.0.0.1"
+    assert settings["browser"]["gatherUsageStats"] is False

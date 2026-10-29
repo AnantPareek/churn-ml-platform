@@ -19,8 +19,11 @@ install:
 		echo "Need uv (brew install uv) or Python 3.11 on PATH"; exit 1; \
 	fi
 
+# Also refreshes the README table: latency changes on every run (machine noise), and a stale
+# table fails `make readme-check` and the test suite.
 train:
 	$(PYTHON) -m src.train
+	$(PYTHON) -m scripts.make_readme_table
 
 test:
 	$(PYTHON) -m pytest --cov=src --cov=api --cov=monitoring --cov=scripts

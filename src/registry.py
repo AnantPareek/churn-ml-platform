@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,10 @@ PREPROCESSOR_FILE = "preprocessor.joblib"
 META_FILE = "model_meta.json"
 REFERENCE_FILE = "reference_stats.json"
 Model = SklearnModel | TorchModel
+
+
+class ArtifactMismatchError(ValueError):
+    """Artifact files on disk are not the ones model_meta.json was written for."""
 
 
 def model_file(name: str) -> str:
@@ -45,37 +52,66 @@ def save_artifacts(
     preprocessor: ColumnTransformer,
     models: dict[str, Model],
     meta: dict[str, Any],
+    reference: dict[str, Any],
 ) -> dict[str, Any]:
-    """Write the preprocessor, models and meta; return meta with per-model versions added.
+    """Write the preprocessor, models, reference stats and meta; return meta with versions.
 
-    A model's version hashes the preprocessor bytes plus its own model file.
+    A model's version hashes the preprocessor bytes plus its own model file, and
+    `reference_version` hashes the reference stats. Everything is written to a staging
+    directory first, so a crash while writing leaves the previous artifacts untouched; the
+    files are then moved into place with model_meta.json last. If that final move is
+    interrupted, the versions no longer match and loading refuses the mixed set.
     """
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    pre_path = artifact_dir / PREPROCESSOR_FILE
-    joblib.dump(preprocessor, pre_path)
-
-    versions = {}
-    for name, model in models.items():
-        path = artifact_dir / model_file(name)
-        if isinstance(model, TorchModel):
-            save_mlp(model, path)
-        else:
-            joblib.dump(model.estimator, path)
-        versions[name] = model_version([pre_path, path])
-
-    meta = {**meta, "versions": versions, "model_version": versions[meta["model_name"]]}
-    (artifact_dir / META_FILE).write_text(json.dumps(meta, indent=2))
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=artifact_dir))
+    try:
+        pre_path = staging / PREPROCESSOR_FILE
+        joblib.dump(preprocessor, pre_path)
+        versions = {}
+        for name, model in models.items():
+            path = staging / model_file(name)
+            if isinstance(model, TorchModel):
+                save_mlp(model, path)
+            else:
+                joblib.dump(model.estimator, path)
+            versions[name] = model_version([pre_path, path])
+        (staging / REFERENCE_FILE).write_text(json.dumps(reference))
+        meta = {
+            **meta,
+            "versions": versions,
+            "model_version": versions[meta["model_name"]],
+            "reference_version": model_version([staging / REFERENCE_FILE]),
+        }
+        (staging / META_FILE).write_text(json.dumps(meta, indent=2))
+        files = [PREPROCESSOR_FILE, *(model_file(n) for n in models), REFERENCE_FILE, META_FILE]
+        for name in files:
+            os.replace(staging / name, artifact_dir / name)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return meta
 
 
-def save_reference(artifact_dir: Path, reference: dict[str, Any]) -> None:
-    """Write the drift reference stats (not part of any model version hash)."""
-    (Path(artifact_dir) / REFERENCE_FILE).write_text(json.dumps(reference))
+def verify_model(artifact_dir: Path, name: str, meta: dict[str, Any]) -> None:
+    """Raise ArtifactMismatchError unless the files hash to the version meta records."""
+    artifact_dir = Path(artifact_dir)
+    actual = model_version([artifact_dir / PREPROCESSOR_FILE, artifact_dir / model_file(name)])
+    expected = meta["versions"][name]
+    if actual != expected:
+        raise ArtifactMismatchError(
+            f"{PREPROCESSOR_FILE} and {model_file(name)} do not match {META_FILE} "
+            f"(version {actual}, expected {expected}); retrain to rebuild the artifacts"
+        )
 
 
-def load_reference(artifact_dir: Path) -> dict[str, Any]:
-    return json.loads((Path(artifact_dir) / REFERENCE_FILE).read_text())
+def load_reference(artifact_dir: Path, expected_version: str | None = None) -> dict[str, Any]:
+    """Load the drift reference stats, checking their hash when a version is given."""
+    path = Path(artifact_dir) / REFERENCE_FILE
+    if expected_version is not None and model_version([path]) != expected_version:
+        raise ArtifactMismatchError(
+            f"{REFERENCE_FILE} does not match {META_FILE}; retrain to rebuild the artifacts"
+        )
+    return json.loads(path.read_text())
 
 
 def load_meta(artifact_dir: Path) -> dict[str, Any]:

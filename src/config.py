@@ -64,6 +64,18 @@ RAW_COLUMNS = [
     "Churn",
 ]
 
+# Training data checks: fewer rows or churners than this fail with a clear message.
+MIN_TRAINING_ROWS = 100
+MIN_ROWS_PER_CLASS = 10
+
+# API input limits (TDD section 9). Training maxima are about 119 (monthly) and 8,685
+# (total); the bounds leave headroom while keeping inputs inside float32 (bug-hunt B1).
+MAX_TENURE = 120
+MAX_MONTHLY_CHARGES = 1_000.0
+MAX_TOTAL_CHARGES = MAX_TENURE * MAX_MONTHLY_CHARGES
+MAX_REQUEST_BYTES = 64 * 1024  # a valid /predict body is about 600 bytes
+LOG_TIMEOUT_S = 1.0  # SQLite lock wait before a log write is dropped (default is 5 s)
+
 # Models (TDD section 7). The dummy model is a sanity floor and is never served.
 SERVING_CANDIDATES = ("logreg", "hgb", "mlp")
 MODEL_ENV_VAR = "CHURN_MODEL"
