@@ -28,7 +28,7 @@ training split.
 ## Quick start
 
 ```bash
-make install   # Python 3.11 venv + CPU PyTorch + dev dependencies (needs python3.11 on PATH)
+make install   # Python 3.11 venv + CPU PyTorch + dev deps; uses uv if installed, else python3.11 + pip
 make test      # pytest; synthetic data only, the real CSV is not needed
 make lint      # ruff check + ruff format --check
 ```

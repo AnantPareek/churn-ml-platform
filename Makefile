@@ -4,11 +4,20 @@ IMAGE := churn-ml-platform
 
 .PHONY: install train test lint readme readme-check serve docker-build docker-run drift-demo
 
+# Prefers uv (it fetches Python 3.11 itself); falls back to python3.11 + pip.
 install:
-	python3.11 -m venv .venv
-	$(PYTHON) -m pip install --upgrade pip
-	$(PYTHON) -m pip install torch==2.15.0 --index-url $(TORCH_INDEX)
-	$(PYTHON) -m pip install -r requirements-dev.txt
+	@if command -v uv >/dev/null 2>&1; then \
+		uv venv --python 3.11 --allow-existing .venv \
+		&& uv pip install --python $(PYTHON) torch==2.15.0 --index-url $(TORCH_INDEX) \
+		&& uv pip install --python $(PYTHON) -r requirements-dev.txt; \
+	elif command -v python3.11 >/dev/null 2>&1; then \
+		python3.11 -m venv .venv \
+		&& $(PYTHON) -m pip install --upgrade pip \
+		&& $(PYTHON) -m pip install torch==2.15.0 --index-url $(TORCH_INDEX) \
+		&& $(PYTHON) -m pip install -r requirements-dev.txt; \
+	else \
+		echo "Need uv (brew install uv) or Python 3.11 on PATH"; exit 1; \
+	fi
 
 train:
 	$(PYTHON) -m src.train
