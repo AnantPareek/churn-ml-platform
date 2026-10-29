@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pytest
 
 from src import config, data, evaluate, registry, train
@@ -11,6 +12,7 @@ EXPECTED_FILES = [
     "hgb.joblib",
     "mlp.pt",
     "model_meta.json",
+    "reference_stats.json",
 ]
 SPLIT_METRICS = {"roc_auc", "pr_auc", "f1", "precision", "recall"}
 
@@ -108,3 +110,20 @@ def test_run_training_honours_model_override(trained_artifacts, tmp_path, monkey
     assert metrics["serving_model"] == meta["model_name"] == override
     assert meta["threshold"] == meta["thresholds"][override]
     assert meta["model_version"] == meta["versions"][override]
+
+
+def test_reference_stats_come_from_train_and_val(trained_artifacts) -> None:
+    art = trained_artifacts["artifact_dir"]
+    ref = registry.load_reference(art)
+    meta = registry.load_meta(art)
+    (X_tr, _), (X_val, _), (X_te, _) = data.split(data.clean(trained_artifacts["raw"]))
+    assert ref["n_train"] == len(X_tr)
+    for col in config.NUMERIC_FEATURES:
+        assert set(ref["numeric"][col]["sample"]) <= set(X_tr[col].dropna().tolist())
+    pre = registry.load_preprocessor(art)
+    for name in config.SERVING_CANDIDATES:
+        p_val = registry.load_model(art, name, meta).predict_proba(pre.transform(X_val))
+        p_test = registry.load_model(art, name, meta).predict_proba(pre.transform(X_te))
+        sample = ref["probability"][name]["sample"]
+        assert set(np.round(sample, 10)) <= set(np.round(p_val, 10))
+        assert not set(np.round(sample, 10)) <= set(np.round(p_test, 10))

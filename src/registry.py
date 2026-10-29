@@ -13,6 +13,7 @@ from src.models import MLP, SklearnModel, TorchModel
 
 PREPROCESSOR_FILE = "preprocessor.joblib"
 META_FILE = "model_meta.json"
+REFERENCE_FILE = "reference_stats.json"
 Model = SklearnModel | TorchModel
 
 
@@ -66,6 +67,15 @@ def save_artifacts(
     meta = {**meta, "versions": versions, "model_version": versions[meta["model_name"]]}
     (artifact_dir / META_FILE).write_text(json.dumps(meta, indent=2))
     return meta
+
+
+def save_reference(artifact_dir: Path, reference: dict[str, Any]) -> None:
+    """Write the drift reference stats (not part of any model version hash)."""
+    (Path(artifact_dir) / REFERENCE_FILE).write_text(json.dumps(reference))
+
+
+def load_reference(artifact_dir: Path) -> dict[str, Any]:
+    return json.loads((Path(artifact_dir) / REFERENCE_FILE).read_text())
 
 
 def load_meta(artifact_dir: Path) -> dict[str, Any]:

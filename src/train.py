@@ -13,7 +13,7 @@ import pandas as pd
 import sklearn
 import torch
 
-from src import config, data, evaluate, features, models, registry
+from src import config, data, drift, evaluate, features, models, registry
 
 
 def choose_serving_model(val_pr_auc: dict[str, float], override: str | None = None) -> str:
@@ -61,11 +61,11 @@ def run_training(
     )
 
     # Validation chooses everything; the test set is scored once at the end.
-    thresholds, report = {}, {}
+    thresholds, report, val_probs = {}, {}, {}
     for name, model in fitted.items():
-        p_val = model.predict_proba(X_va)
-        thresholds[name] = evaluate.select_threshold(y_va, p_val)
-        report[name] = {"val": evaluate.compute_metrics(y_va, p_val, thresholds[name])}
+        val_probs[name] = model.predict_proba(X_va)
+        thresholds[name] = evaluate.select_threshold(y_va, val_probs[name])
+        report[name] = {"val": evaluate.compute_metrics(y_va, val_probs[name], thresholds[name])}
     serving = choose_serving_model(
         {name: report[name]["val"]["pr_auc"] for name in config.SERVING_CANDIDATES},
         override=os.environ.get(config.MODEL_ENV_VAR),
@@ -93,6 +93,10 @@ def run_training(
     registry.save_artifacts(
         artifact_dir, pre, {name: fitted[name] for name in config.SERVING_CANDIDATES}, meta
     )
+    reference = drift.build_reference(
+        X_tr_df, {name: val_probs[name] for name in config.SERVING_CANDIDATES}, seed
+    )
+    registry.save_reference(artifact_dir, reference)
 
     metrics = {
         "seed": seed,

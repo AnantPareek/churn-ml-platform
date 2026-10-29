@@ -1,11 +1,11 @@
 # Churn ML Serving Platform
 
-**Status: In Progress.** MVP complete (Milestone 4 of 7): training, evaluation, the API
-and the Docker image work end to end. Drift monitoring (Phase 2) is not built yet.
+**Status: In Progress.** MVP complete, plus drift monitoring (Milestone 5 of 7). The
+dashboard, CI and model card (Phase 2) are not built yet.
 
 Trains a scikit-learn baseline and a PyTorch MLP on the IBM Telco customer-churn data,
-serves the chosen model through a FastAPI service, and logs every prediction to SQLite
-without customer identifiers. `MVP.md` has the scope and `TDD.md` the technical design.
+serves the chosen model through a FastAPI service, logs every prediction to SQLite without
+customer identifiers, and compares recent traffic with the training data to detect drift. `MVP.md` has the scope and `TDD.md` the technical design.
 
 ## Architecture
 
@@ -14,11 +14,13 @@ flowchart TD
     CSV["data/raw/telco_churn.csv<br/>(placed manually, gitignored)"] --> DATA["src/data.py<br/>load, clean, stratified 70/15/15 split"]
     DATA --> FEAT["src/features.py<br/>ColumnTransformer, fit on train only"]
     FEAT --> TRAIN["src/train.py<br/>dummy, logreg, hgb, PyTorch MLP"]
-    TRAIN -->|"select model + threshold on val,<br/>score test once"| ART["artifacts/<br/>preprocessor, models, model_meta.json"]
+    TRAIN -->|"select model + threshold on val,<br/>score test once"| ART["artifacts/<br/>preprocessor, models, model_meta.json,<br/>reference_stats.json"]
     TRAIN --> MET["reports/metrics.json"]
     MET --> TABLE["scripts/make_readme_table.py<br/>README results table"]
-    ART -->|"loaded once at startup"| API["api/main.py (FastAPI)<br/>GET /health, POST /predict"]
+    ART -->|"loaded once at startup"| API["api/main.py (FastAPI)<br/>GET /health, POST /predict, GET /drift"]
     API --> LOG["SQLite prediction log<br/>features only, no IDs"]
+    LOG -->|"latest predictions"| DRIFT["src/drift.py<br/>PSI + KS vs training reference"]
+    DRIFT --> API
 ```
 
 Training is an offline CLI. The API loads the saved preprocessor and one model at startup
@@ -100,7 +102,39 @@ curl -X POST localhost:8000/predict -H 'Content-Type: application/json' -d '{
 - Validation errors name the field and the rule but do not echo the rejected value.
 - Every prediction is logged (timestamp, model version, features, probability, prediction,
   latency) with no identifiers. A logging failure does not fail the request.
-- Missing or corrupt artifacts give 503 from both endpoints; the cause is in the server log.
+- Missing or corrupt artifacts give 503 from every endpoint; the cause is in the server log.
+
+## Drift monitoring
+
+Training also writes `artifacts/reference_stats.json`, computed from the training split: decile
+bin edges, bin shares and a seeded sample of up to 1,000 values per numeric feature, category
+shares per categorical feature, and a sample of each candidate model's validation scores.
+
+`GET /drift?window=500` takes the latest `window` predictions made by the served model version
+from the prediction log and compares them with that reference:
+
+- **PSI** (population stability index) per feature and for the model scores, with the bands
+  below 0.1 stable, 0.1 to 0.25 moderate, above 0.25 significant. The overall status is the
+  worst of these.
+- **KS** (two-sample Kolmogorov-Smirnov) statistic and p-value for numeric features and scores.
+  These are for information only; with hundreds of rows KS flags even trivial differences.
+- Fewer than 200 rows gives `insufficient_data`.
+
+```bash
+curl "localhost:8000/drift?window=500"
+```
+
+To see it work, start the API and run the simulation in another terminal:
+
+```bash
+make serve
+make drift-demo   # python -m monitoring.simulate_drift
+```
+
+It sends 500 held-out test rows (expected: `stable`), then the same rows with monthly and total
+charges raised 40% and most contracts switched to month-to-month (expected: `significant`), and
+prints the PSI of the most-shifted features after each phase. Use a fresh `CHURN_DB_PATH` if you
+want earlier traffic out of the log.
 
 ## Docker
 
@@ -145,8 +179,12 @@ Desktop, [Colima](https://github.com/abiosoft/colima) provides the Docker engine
 - **One dataset, one split, one seed.** There are no confidence intervals or cross-validation.
 - **Latency is machine-specific.** The table's numbers come from the training machine;
   server latency under concurrent load depends on CPU count and threading.
-- **No drift monitoring yet.** When it is added it will be validated on simulated shift only.
-  There are no production labels, so performance drift cannot be measured.
+- **Drift detection is validated on simulated shift only.** There are no production labels,
+  so model performance drift is not measured, only shifts in inputs and scores.
+- **Drift checks look at one feature at a time.** A change in how features relate to each other
+  is not detected unless it also moves the model scores.
+- **Null `TotalCharges` values are left out of that feature's numeric comparison**, so a change
+  in how often it is missing is not detected.
 - **Out of scope:** cloud deployment, authentication, retraining automation and an end-user
   UI. The API has no authentication; keep it on localhost or a private network.
 - **Dataset provenance.** The data here was converted from IBM's extended export; the row

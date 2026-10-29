@@ -144,3 +144,13 @@ def client(trained_artifacts, tmp_path):
     app = create_app(artifact_dir=trained_artifacts["artifact_dir"], db_path=tmp_path / "p.db")
     with TestClient(app) as test_client:
         yield test_client
+
+
+def row_to_request(row: pd.Series) -> dict:
+    """A cleaned feature row as a /predict JSON body (JSON numbers, null TotalCharges)."""
+    body = row.to_dict()
+    body["SeniorCitizen"], body["tenure"] = int(body["SeniorCitizen"]), int(body["tenure"])
+    body["MonthlyCharges"] = float(body["MonthlyCharges"])
+    total = body["TotalCharges"]
+    body["TotalCharges"] = None if pd.isna(total) else float(total)
+    return body

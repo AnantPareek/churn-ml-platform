@@ -25,6 +25,21 @@ class PredictionLog:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
 
+    def recent(self, limit: int, model_version: str) -> list[tuple[dict[str, Any], float]]:
+        """Features and probability of the latest `limit` predictions by `model_version`."""
+        if not self.db_path.exists():
+            return []
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT features_json, probability FROM predictions"
+                " WHERE model_version = ? ORDER BY id DESC LIMIT ?",
+                (model_version, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [(json.loads(features), probability) for features, probability in rows]
+
     def write(
         self,
         model_version: str,

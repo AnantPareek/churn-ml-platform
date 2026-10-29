@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 from api.main import create_app, request_to_frame
 from api.schemas import PredictRequest
-from src import config, registry
-from tests.conftest import VALID_REQUEST
+from src import config, data, registry
+from tests.conftest import VALID_REQUEST, make_synthetic_df, row_to_request
 
 
 def _payload(**changes) -> dict:
@@ -295,3 +295,107 @@ def test_openapi_documents_503(client) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     assert "503" in paths["/health"]["get"]["responses"]
     assert "503" in paths["/predict"]["post"]["responses"]
+
+
+# ---------- /drift ----------
+
+
+def _send(c: TestClient, rows) -> None:
+    for _, row in rows.iterrows():
+        assert c.post("/predict", json=row_to_request(row)).status_code == 200
+
+
+def _feature_rows(n: int, seed: int):
+    return data.clean(make_synthetic_df(n=n, seed=seed)).drop(columns=[config.TARGET])
+
+
+def test_drift_insufficient_data_with_few_predictions(client) -> None:
+    for _ in range(5):
+        client.post("/predict", json=VALID_REQUEST)
+    r = client.get("/drift")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "insufficient_data"
+    assert body["n_samples"] == 5 and body["window"] == config.DRIFT_WINDOW
+    assert body["min_samples"] == config.DRIFT_MIN_SAMPLES
+
+
+def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
+    baseline = _feature_rows(250, seed=2)
+    _send(client, baseline)
+    before = client.get("/drift", params={"window": 250}).json()
+    assert before["n_samples"] == 250
+    assert before["status"] in {"stable", "moderate"}, before
+
+    shifted = baseline.copy()
+    shifted["MonthlyCharges"] = shifted["MonthlyCharges"] + 40
+    shifted["Contract"] = "Month-to-month"
+    _send(client, shifted)
+    after = client.get("/drift", params={"window": 250}).json()
+    assert after["status"] == "significant"
+    assert after["features"]["MonthlyCharges"]["status"] == "significant"
+    assert after["features"]["Contract"]["status"] == "significant"
+    assert (
+        after["probability"] is not None
+        and after["probability"]["psi"] > before["probability"]["psi"]
+    )
+
+
+def test_drift_window_limits_rows_and_is_validated(client) -> None:
+    _send(client, _feature_rows(220, seed=3))
+    assert client.get("/drift", params={"window": 100}).json()["status"] == "insufficient_data"
+    assert client.get("/drift", params={"window": 220}).json()["n_samples"] == 220
+    assert client.get("/drift", params={"window": 0}).status_code == 422
+
+
+def test_drift_only_counts_the_served_model_version(trained_artifacts, tmp_path) -> None:
+    art, db = trained_artifacts["artifact_dir"], tmp_path / "p.db"
+    with TestClient(create_app(art, db, model_name="logreg")) as c:
+        _send(c, _feature_rows(210, seed=4))
+        assert c.get("/drift").json()["n_samples"] == 210
+    with TestClient(create_app(art, db, model_name="hgb")) as c:
+        body = c.get("/drift").json()
+    meta = registry.load_meta(art)
+    assert body["n_samples"] == 0
+    assert body["model_name"] == "hgb" and body["model_version"] == meta["versions"]["hgb"]
+
+
+def test_drift_without_reference_stats_gives_503_but_predict_works(
+    trained_artifacts, tmp_path
+) -> None:
+    import shutil
+
+    art = tmp_path / "art"
+    shutil.copytree(trained_artifacts["artifact_dir"], art)
+    (art / "reference_stats.json").unlink()
+    with TestClient(create_app(art, tmp_path / "p.db")) as c:
+        assert c.post("/predict", json=VALID_REQUEST).status_code == 200
+        r = c.get("/drift")
+    assert r.status_code == 503
+    assert "reference" in r.json()["detail"].lower()
+
+
+def test_drift_without_model_gives_503(tmp_path) -> None:
+    with TestClient(create_app(tmp_path / "empty", tmp_path / "p.db")) as c:
+        assert c.get("/drift").status_code == 503
+
+
+def test_openapi_documents_drift(client) -> None:
+    responses = client.get("/openapi.json").json()["paths"]["/drift"]["get"]["responses"]
+    assert {"200", "422", "503"} <= set(responses)
+
+
+def test_drift_before_any_prediction(trained_artifacts, tmp_path) -> None:
+    with TestClient(create_app(trained_artifacts["artifact_dir"], tmp_path / "new.db")) as c:
+        body = c.get("/drift").json()
+    assert body["status"] == "insufficient_data" and body["n_samples"] == 0
+    assert not (tmp_path / "new.db").exists()  # reading never creates the log
+
+
+def test_drift_log_read_failure_gives_503(client, monkeypatch) -> None:
+    def broken(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(client.app.state.prediction_log, "recent", broken)
+    r = client.get("/drift")
+    assert r.status_code == 503 and "log" in r.json()["detail"].lower()

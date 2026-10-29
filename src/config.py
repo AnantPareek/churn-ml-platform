@@ -77,3 +77,12 @@ MLP_MAX_EPOCHS = 100
 MLP_PATIENCE = 10
 
 LATENCY_CALLS = 1000
+
+# Drift monitoring (TDD section 11).
+DRIFT_BINS = 10
+DRIFT_SAMPLE_SIZE = 1000
+DRIFT_MIN_SAMPLES = 200
+DRIFT_WINDOW = 500
+PSI_EPS = 1e-4
+PSI_MODERATE = 0.1  # psi < 0.1 stable
+PSI_SIGNIFICANT = 0.25  # 0.1 <= psi <= 0.25 moderate; above is significant

@@ -51,6 +51,35 @@ class PredictResponse(BaseModel):
     latency_ms: float
 
 
+Status = Literal["stable", "moderate", "significant"]
+
+
+class FeatureDrift(BaseModel):
+    type: Literal["numeric", "categorical"]
+    psi: float
+    status: Status
+    ks_statistic: float | None = None
+    ks_p_value: float | None = None
+
+
+class ProbabilityDrift(BaseModel):
+    psi: float
+    status: Status
+    ks_statistic: float | None
+    ks_p_value: float | None
+
+
+class DriftResponse(BaseModel):
+    status: Literal["stable", "moderate", "significant", "insufficient_data"]
+    n_samples: int
+    min_samples: int
+    window: int
+    model_name: str
+    model_version: str
+    features: dict[str, FeatureDrift]
+    probability: ProbabilityDrift | None
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok", "unavailable"]
     model_loaded: bool

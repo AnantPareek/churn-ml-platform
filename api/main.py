@@ -11,14 +11,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sklearn.compose import ColumnTransformer
 
 from api.prediction_log import PredictionLog
-from api.schemas import HealthResponse, PredictRequest, PredictResponse
-from src import config, registry
+from api.schemas import DriftResponse, HealthResponse, PredictRequest, PredictResponse
+from src import config, drift, registry
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +86,12 @@ def create_app(
         except Exception:
             logger.exception("Model artifacts could not be loaded (corrupt?); serving 503.")
             app.state.serving = None
+        app.state.reference = None
+        if app.state.serving is not None:
+            try:
+                app.state.reference = registry.load_reference(artifact_dir)
+            except (OSError, ValueError) as exc:
+                logger.warning("Drift reference stats not loaded (%s); /drift serving 503.", exc)
         yield
 
     app = FastAPI(title="Churn prediction API", lifespan=lifespan)
@@ -143,6 +149,42 @@ def create_app(
             model_name=serving.name,
             model_version=serving.version,
             latency_ms=latency_ms,
+        )
+
+    @app.get(
+        "/drift",
+        response_model=DriftResponse,
+        responses={503: {"description": "Model, reference stats or prediction log unavailable"}},
+    )
+    def drift_status(
+        request: Request,
+        window: int = Query(config.DRIFT_WINDOW, ge=1, le=10_000),
+    ) -> DriftResponse:
+        """Compare the latest `window` predictions by the served model with the training data."""
+        serving: ServingModel | None = request.app.state.serving
+        if serving is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
+        if request.app.state.reference is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Drift reference stats not available; retrain to create them",
+            )
+        try:
+            rows = request.app.state.prediction_log.recent(window, serving.version)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("Prediction log read failed: %s", exc)
+            raise HTTPException(status_code=503, detail="Prediction log unavailable") from exc
+
+        columns = config.NUMERIC_FEATURES + config.CATEGORICAL_FEATURES
+        current = pd.DataFrame([features for features, _ in rows], columns=columns)
+        report = drift.drift_report(
+            request.app.state.reference,
+            current,
+            probabilities=[probability for _, probability in rows],
+            model_name=serving.name,
+        )
+        return DriftResponse(
+            window=window, model_name=serving.name, model_version=serving.version, **report
         )
 
     return app
