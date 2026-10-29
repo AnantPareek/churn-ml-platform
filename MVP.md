@@ -50,11 +50,11 @@ IBM Telco Customer Churn (~7,000 rows, ~20 features, binary `Churn`). Download t
 Cloud deployment, auth, retraining automation, a front-end for end users. The project does not claim any of these.
 
 ## Definition of done (MVP)
-- [ ] `python -m src.train` trains all models and writes artifacts plus `reports/metrics.json`
-- [ ] `pytest` passes locally
-- [ ] `docker build` and `docker run` succeed; `/health` returns 200; `/predict` returns a probability
-- [ ] README results table is copied from real output of `reports/metrics.json`, not typed by hand
-- [ ] Repo pushed to GitHub with a clear README
+- [x] `python -m src.train` trains all models and writes artifacts plus `reports/metrics.json`
+- [x] `pytest` passes locally
+- [x] `docker build` and `docker run` succeed; `/health` returns 200; `/predict` returns a probability
+- [x] README results table is copied from real output of `reports/metrics.json`, not typed by hand
+- [x] Repo pushed to GitHub with a clear README
 
 ## Reporting rules
 Only describe what is checked off above. Keep the README status "In Progress" until Phase 2 is done. Never report a metric that is not in `reports/metrics.json`. Drift detection is tested on simulated shift only; say so.

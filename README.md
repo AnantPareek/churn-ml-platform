@@ -1,7 +1,9 @@
 # Churn ML Serving Platform
 
-**Status: In Progress.** MVP complete, plus drift monitoring and its dashboard (Milestone 6
-of 7 in progress). CI and the model card (Phase 2) are not built yet.
+**Status: Phase 2 complete.** The MVP, drift monitoring with its dashboard, GitHub Actions CI
+(`.github/workflows/ci.yml`: lint, the results-table check and the full test suite on every push)
+and the model card ([`docs/MODEL_CARD.md`](docs/MODEL_CARD.md)) are done. The optional stretch
+goals (Milestone 7, such as an ONNX export or quantization benchmark) are not built.
 
 Trains a scikit-learn baseline and a PyTorch MLP on the IBM Telco customer-churn data,
 serves the chosen model through a FastAPI service, logs every prediction to SQLite without
