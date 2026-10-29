@@ -1,11 +1,14 @@
 """Load, clean and split the Telco churn data."""
 
+import logging
 from pathlib import Path
 
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from src import config
+
+logger = logging.getLogger(__name__)
 
 XYPair = tuple[pd.DataFrame, pd.Series]
 # Numeric columns that must be present in every row (blank TotalCharges is allowed).
@@ -32,12 +35,20 @@ def load_raw(path: Path | str = config.RAW_DATA_PATH) -> pd.DataFrame:
 def clean(df: pd.DataFrame) -> pd.DataFrame:
     """Validate columns, strip strings, drop ID/sensitive columns, coerce types.
 
-    Rows with blank `TotalCharges` are kept as NaN; the preprocessor imputes them.
+    Rows with blank `TotalCharges` are kept as NaN; the preprocessor imputes them. A row whose
+    customerID already appeared is dropped (a repeated customer could land in both train and
+    test). String features must use the values the API accepts.
     """
     missing = [c for c in config.RAW_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"Input data is missing expected columns: {missing}")
 
+    repeated = df["customerID"].duplicated()
+    if repeated.any():
+        logger.warning(
+            "Dropped %d rows whose customerID appears earlier in the data", repeated.sum()
+        )
+        df = df[~repeated]
     df = df.drop(columns=config.DROP_COLUMNS).reset_index(drop=True)
     str_cols = df.select_dtypes(include=["object", "string"]).columns
     # Strip strings only: .str.strip() would turn numbers in a mixed column into NaN.
@@ -52,6 +63,16 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
         if n_bad:
             raise ValueError(f"Column {col!r} has {n_bad} missing or non-numeric values")
         df[col] = values
+    for col, allowed in config.CATEGORY_VALUES.items():
+        n_missing = int(df[col].isna().sum())
+        if n_missing:
+            raise ValueError(f"Column {col!r} has {n_missing} missing values")
+        unknown = sorted(set(df[col]) - set(allowed))
+        if unknown:
+            raise ValueError(
+                f"Column {col!r} has values the API does not accept: {unknown[:5]} "
+                f"(allowed: {list(allowed)})"
+            )
     if not df["SeniorCitizen"].isin([0, 1]).all():
         raise ValueError("Column 'SeniorCitizen' must contain only 0 and 1")
     df["SeniorCitizen"] = df["SeniorCitizen"].astype("int64")
@@ -74,6 +95,9 @@ def check_trainable(df: pd.DataFrame) -> None:
         raise ValueError(
             f"Training needs at least {config.MIN_TRAINING_ROWS} rows; the dataset has {len(df)}."
         )
+    for col in config.NUMERIC_FEATURES:
+        if df[col].isna().all():
+            raise ValueError(f"Column {col!r} has no values (every row is blank)")
     counts = df[config.TARGET].value_counts()
     smallest = int(min(counts.get(0, 0), counts.get(1, 0)))
     if smallest < config.MIN_ROWS_PER_CLASS:

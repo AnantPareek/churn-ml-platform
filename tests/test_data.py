@@ -171,3 +171,41 @@ def test_check_trainable_minimum_still_splits(synthetic_df) -> None:
     data.check_trainable(df)  # does not raise
     (_, y_tr), (_, y_va), (_, y_te) = data.split(df)
     assert all(y.sum() >= 1 for y in (y_tr, y_va, y_te))
+
+
+def test_category_values_match_the_api_schema() -> None:
+    from typing import get_args
+
+    from api.schemas import PredictRequest
+
+    for col, allowed in config.CATEGORY_VALUES.items():
+        literal = PredictRequest.model_fields[col].annotation
+        assert set(get_args(literal)) == set(allowed), col
+    assert set(config.CATEGORY_VALUES) == set(config.CATEGORICAL_FEATURES) - {"SeniorCitizen"}
+
+
+def test_clean_category_the_api_rejects_raises(synthetic_df) -> None:
+    synthetic_df.loc[[0, 1], "Contract"] = "Three year"
+    with pytest.raises(ValueError, match=r"Contract.*'Three year'"):
+        data.clean(synthetic_df)
+
+
+def test_clean_missing_category_raises(synthetic_df) -> None:
+    synthetic_df.loc[0, "PaymentMethod"] = None
+    with pytest.raises(ValueError, match="PaymentMethod.*1 missing"):
+        data.clean(synthetic_df)
+
+
+def test_clean_drops_repeated_customer_ids(synthetic_df, caplog) -> None:
+    import logging
+
+    doubled = pd.concat([synthetic_df, synthetic_df.head(40)], ignore_index=True)
+    with caplog.at_level(logging.WARNING):
+        cleaned = data.clean(doubled)
+    assert len(cleaned) == len(synthetic_df)
+    assert "40 rows" in caplog.text and "synthetic-" not in caplog.text  # no IDs in logs
+
+
+def test_clean_keeps_different_customers_with_identical_features(synthetic_df) -> None:
+    twin = synthetic_df.head(1).assign(customerID="synthetic-twin")
+    assert len(data.clean(pd.concat([synthetic_df, twin]))) == len(synthetic_df) + 1

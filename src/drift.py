@@ -13,9 +13,15 @@ STATUS_ORDER = ("stable", "moderate", "significant")
 
 
 def psi(expected: Sequence[float], actual: Sequence[float], eps: float = config.PSI_EPS) -> float:
-    """Population stability index: sum of (a - e) * ln(a / e), proportions clipped at eps."""
-    e = np.clip(np.asarray(expected, dtype=float), eps, None)
-    a = np.clip(np.asarray(actual, dtype=float), eps, None)
+    """Population stability index: sum of (a - e) * ln(a / e), proportions clipped at eps.
+
+    Raises ValueError for NaN or infinite proportions: a NaN PSI would compare False against
+    both thresholds and be reported as significant.
+    """
+    e, a = np.asarray(expected, dtype=float), np.asarray(actual, dtype=float)
+    if not (np.isfinite(e).all() and np.isfinite(a).all()):
+        raise ValueError("PSI needs finite proportions")
+    e, a = np.clip(e, eps, None), np.clip(a, eps, None)
     return float(np.sum((a - e) * np.log(a / e)))
 
 
@@ -62,6 +68,8 @@ def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, 
     values = np.asarray(values, dtype=float)
     n_missing = int(np.isnan(values).sum())
     values = values[~np.isnan(values)]
+    if len(values) == 0:
+        raise ValueError("no non-missing values to build reference stats from")
     quantiles = np.linspace(0, 1, config.DRIFT_BINS + 1)[1:-1]
     edges = np.unique(np.quantile(values, quantiles))
     rng = np.random.default_rng(seed)
@@ -76,8 +84,15 @@ def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, 
 
 
 def categorical_proportions(values: pd.Series) -> dict[str, float]:
-    """Category shares; keys are strings so the result survives a JSON round trip."""
-    return values.astype(str).value_counts(normalize=True).sort_index().to_dict()
+    """Category shares; keys are strings so the result survives a JSON round trip.
+
+    Integer-valued floats are labelled as integers, so a column that arrives as 0.0/1.0 (for
+    example after a null forced it to float) matches the training categories "0"/"1".
+    """
+    labels = values.map(
+        lambda v: str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+    )
+    return labels.value_counts(normalize=True).sort_index().to_dict()
 
 
 def build_reference(
@@ -184,7 +199,7 @@ def _missing_drift(ref: dict[str, Any], values: np.ndarray, n_checks: int) -> di
     values = np.asarray(values, dtype=float)
     n_ref = ref["n"] + ref["n_missing"]
     ref_share = ref["n_missing"] / n_ref
-    share = float(np.isnan(values).mean())
+    share = float(np.isnan(values).mean()) if len(values) else 0.0
     value = psi([1 - ref_share, ref_share], [1 - share, share])
     thresholds = psi_thresholds(2, len(values), n_ref, n_checks)
     return {

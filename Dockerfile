@@ -14,10 +14,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Runtime dependencies only; torch from the CPU wheel index (no CUDA libraries).
-COPY requirements.txt .
-RUN pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu \
-    && pip install -r requirements.txt
+# Runtime dependencies only; torch from the CPU wheel index (no CUDA libraries). The
+# constraints pin every indirect dependency too, and replace the older setuptools that the
+# CPU index ships; pip itself is upgraded because the base image's pip has known advisories.
+COPY requirements.txt constraints.txt ./
+RUN pip install --upgrade pip==26.2.2 \
+    && pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install -r requirements.txt -c constraints.txt
 
 RUN useradd --create-home --uid 10001 app \
     && mkdir -p /app/logs \

@@ -87,6 +87,9 @@ Cleaning rules (`data.clean`):
 3. Target: `Churn` "Yes" to 1, "No" to 0.
 4. Strip whitespace in string columns.
 5. Assert expected columns exist; raise a clear error otherwise.
+6. (Added after the bug-hunt audit.) Drop rows whose `customerID` already appeared, with a warning that gives the count, never the IDs. `SeniorCitizen`, `tenure` and `MonthlyCharges` must be numeric in every row, `SeniorCitizen` 0 or 1, and every string feature must use a value the API accepts (`config.CATEGORY_VALUES`, kept equal to the schema by a test); otherwise raise a clear error.
+
+`data.check_trainable` (run by `src.train` before any fitting) requires at least 100 rows, at least 10 churned and 10 not-churned rows, and some values in every numeric feature. `src.train` turns these errors, and an empty or non-UTF-8 file, into an `error:` message and exit code 1.
 
 Split (`data.split`): stratified on target, 70/15/15 train/val/test, `random_state=config.SEED` (42). Return three DataFrame/Series pairs. No row overlap between splits.
 
@@ -140,7 +143,7 @@ Common interface (`models.py`): every model exposes `predict_proba(X: np.ndarray
   ```
 - `scripts/make_readme_table.py` renders this file to markdown. README numbers come only from this script.
 
-Artifacts (`artifacts/`): `preprocessor.joblib`, `logreg.joblib`, `hgb.joblib`, `mlp.pt`, `model_meta.json` (model name, version, threshold, feature names, trained_at, seed, library versions, MLP args), `reference_stats.json` (section 10). Model version = first 8 chars of a SHA-256 over the artifact bytes (preprocessor + that model's file); `reference_version` is the same hash of `reference_stats.json`.
+Artifacts (`artifacts/`): `preprocessor.joblib`, `logreg.joblib`, `hgb.joblib`, `mlp.pt`, `model_meta.json` (model name, version, threshold, feature names, trained_at, seed, library versions, MLP args), `reference_stats.json` (section 10). Model version = first 8 chars of a SHA-256 over the artifact bytes (preprocessor + that model's file); `reference_version` is the same hash of `reference_stats.json`. Versions identify the exact files: `make train` reproduces them byte for byte, but the same model pickled from a different Python process can get different bytes and so a different version.
 
 Saving and loading (changed after the bug-hunt audit): training writes every file to a staging directory inside `artifacts/` and then moves them into place with `model_meta.json` last, so a crash while writing leaves the previous artifacts untouched. At startup the API recomputes the served model's version from the files and refuses to serve (503) if it does not match `model_meta.json`; `/drift` likewise needs `reference_stats.json` to match `reference_version`. A crash during the final moves, or a file copied in from another run, therefore gives 503 instead of a silently mismatched model.
 
@@ -219,7 +222,7 @@ Workflow: for each unit, write failing tests first, then implement, then refacto
 | evaluate | metrics match hand-computed values on a tiny example; threshold selection returns the F1-maximizing threshold; latency benchmark returns p50 <= p95 |
 | train | end-to-end run on synthetic data writes all artifacts and a schema-valid `metrics.json`; test set is not used for threshold choice (assert threshold equals the value computed from val) |
 | api | `/health` 200; `/predict` valid input gives probability in [0, 1] and model version; invalid category gives 422; negative charges give 422; extra `customerID` field gives 422; null `TotalCharges` works; a row is written to the log; logging failure still returns 200; missing artifacts give 503 |
-| drift (Phase 2) | PSI of identical distributions is ~0; clearly shifted distribution exceeds 0.25; KS flags shift and not no-shift; fewer than `min_samples` gives `insufficient_data`; `/drift` after shifted traffic reports significant; false-alarm rate on clean windows stays within budget; a rise in missing values is flagged |
+| drift (Phase 2) | PSI of identical distributions is ~0; clearly shifted distribution exceeds its significant threshold; KS flags shift and not no-shift; fewer than `min_samples` gives `insufficient_data`; `/drift` after shifted traffic reports significant; false-alarm rate on clean windows stays within budget; a rise in missing values is flagged |
 
 Conventions: mark slow tests with `@pytest.mark.slow`; target at least 80% line coverage on `src/` and `api/` (a guide, not a goal to game); no test may depend on test order.
 

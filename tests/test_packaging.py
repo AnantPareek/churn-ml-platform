@@ -27,6 +27,7 @@ def test_dockerfile_copies_only_runtime_code_and_runs_as_non_root() -> None:
     dockerfile = _read("Dockerfile")
     copied = re.findall(r"^COPY (\S+)", dockerfile, re.M)
     assert copied == ["requirements.txt", "src/", "api/", "artifacts/"]
+    assert re.search(r"^COPY requirements\.txt constraints\.txt \./$", dockerfile, re.M)
     assert re.search(r"^USER (?!root)\w+", dockerfile, re.M)
     assert "HEALTHCHECK" in dockerfile and "/health" in dockerfile
     assert "PIP_ROOT_USER_ACTION=ignore" in dockerfile
@@ -53,3 +54,33 @@ def test_dashboard_hides_tracebacks_in_the_browser() -> None:
     assert settings["client"]["showErrorDetails"] == "none"
     assert settings["server"]["address"] == "127.0.0.1"
     assert settings["browser"]["gatherUsageStats"] is False
+
+
+def _pins(name: str) -> dict[str, str]:
+    pins = {}
+    for line in _read(name).splitlines():
+        match = re.match(r"^([A-Za-z0-9_.-]+)==([\w.+]+)", line.strip())
+        if match:
+            pins[match.group(1).lower()] = match.group(2)
+    return pins
+
+
+def test_constraints_pin_every_requirement_at_the_same_version() -> None:
+    locked = _pins("constraints.txt")
+    for name in ("requirements.txt", "requirements-dev.txt"):
+        for package, version in _pins(name).items():
+            assert locked.get(package) == version, (name, package, version, locked.get(package))
+
+
+def test_install_and_image_use_the_constraints() -> None:
+    assert _read("Makefile").count("-c constraints.txt") == 2
+    assert "-r requirements.txt -c constraints.txt" in _read("Dockerfile")
+
+
+def test_docker_run_checks_the_host_port_first() -> None:
+    # Colima starts the container even when the host port is taken (bug-hunt R4).
+    target = re.search(r"^docker-run:\n((?:\t.*\n)+)", _read("Makefile"), re.M)
+    assert target
+    body = target.group(1)
+    assert body.index("lsof") < body.index("docker run")
+    assert "127.0.0.1:$(PORT):8000" in body

@@ -55,11 +55,14 @@ if state == "drift_failed":
     )
     st.stop()
 if state == "drift_unavailable":
-    detail = (drift_result.body or {}).get("detail", "no details") if drift_result else ""
-    st.warning(
-        f"Drift isn't available: {detail}. If the reference stats are missing or outdated, "
-        "retrain with `make train` and restart the API."
+    body = drift_result.body if isinstance(drift_result.body, dict) else {}
+    detail = str(body.get("detail") or "no details")
+    hint = (
+        "Retrain with `make train` and restart the API."
+        if "reference" in detail.lower()
+        else "Check the API's log."
     )
+    st.warning(f"Drift isn't available (HTTP {drift_result.status}: {detail}). {hint}")
     st.stop()
 
 if health.body.get("prediction_log") == "failing":

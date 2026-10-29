@@ -21,7 +21,9 @@ API_URL_ENV = "CHURN_API_URL"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 STATUS_COLORS = {"significant": "#d03b3b", "moderate": "#fab219", "stable": "#0ca30c"}
 SOURCE_COLORS = {"training": "#b4b2a9", "current window": "#2a78d6"}
-MIN_PLOTTED_RATIO = 0.01  # log axis: keep zero-PSI checks visible
+MIN_PLOTTED_RATIO = 0.01  # log axis: smaller ratios (including 0) are drawn at this value
+BAR_BASE = MIN_PLOTTED_RATIO / 2  # bars start below the clip, so a zero-PSI check still shows
+RULE_COLOR = "#8a8a8a"  # mid-grey: visible on Streamlit's light and dark themes
 CHECK_COLUMNS = ["key", "check", "kind", "psi", "moderate", "significant", "ratio", "status"]
 
 
@@ -37,13 +39,20 @@ def default_api_url() -> str:
 
 
 def fetch(base_url: str, path: str, params: dict[str, Any] | None = None) -> ApiResult:
-    """GET a JSON endpoint; HTTP errors keep their status and body, network errors don't."""
+    """GET a JSON endpoint; HTTP errors keep their status and body, network errors don't.
+
+    A response that is not JSON keeps its status with body None.
+    """
     url = base_url.rstrip("/") + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     try:
         with urllib.request.urlopen(url, timeout=5) as response:
-            return ApiResult(response.status, json.loads(response.read()), None)
+            status, raw = response.status, response.read()
+        try:
+            return ApiResult(status, json.loads(raw), None)
+        except ValueError:
+            return ApiResult(status, None, None)
     except urllib.error.HTTPError as exc:
         try:
             body = json.loads(exc.read())
@@ -82,11 +91,11 @@ def page_state(health: ApiResult, drift: ApiResult | None) -> str:
     insufficient_data, ok."""
     if health.status is None:
         return "unreachable"
+    if health.status == 200 and _schema_problem(HealthResponse, "/health", health):
+        return "bad_response"
     body = health.body if isinstance(health.body, dict) else {}
     if health.status != 200 or not body.get("model_loaded"):
         return "model_not_loaded"
-    if _schema_problem(HealthResponse, "/health", health):
-        return "bad_response"
     if drift is None or drift.status is None:
         return "drift_failed"
     if drift.status != 200:
@@ -139,12 +148,10 @@ def bins_for(report: dict[str, Any], key: str) -> dict[str, list]:
 
 def ratio_chart(table: pd.DataFrame) -> alt.LayerChart:
     """Horizontal bars of PSI / moderate threshold (log scale) with a rule at 1x = flagged."""
-    plotted = table.assign(
-        plotted=table["ratio"].clip(lower=MIN_PLOTTED_RATIO), base=MIN_PLOTTED_RATIO
-    )
+    plotted = table.assign(plotted=table["ratio"].clip(lower=MIN_PLOTTED_RATIO), base=BAR_BASE)
     order = list(plotted["check"])
-    # Bars start at MIN_PLOTTED_RATIO: a log axis cannot include the default zero baseline.
-    scale = alt.Scale(type="log", zero=False, domainMin=MIN_PLOTTED_RATIO)
+    # Bars start at BAR_BASE: a log axis cannot include the default zero baseline.
+    scale = alt.Scale(type="log", zero=False, domainMin=BAR_BASE)
     bars = (
         alt.Chart(plotted)
         .mark_bar(cornerRadiusEnd=4, height=14)
@@ -169,7 +176,11 @@ def ratio_chart(table: pd.DataFrame) -> alt.LayerChart:
             ],
         )
     )
-    rule = alt.Chart(pd.DataFrame({"x": [1.0]})).mark_rule(strokeWidth=2).encode(x="x:Q")
+    rule = (
+        alt.Chart(pd.DataFrame({"x": [1.0]}))
+        .mark_rule(strokeWidth=2, color=RULE_COLOR)
+        .encode(x="x:Q")
+    )
     return (bars + rule).properties(height=max(120, 26 * len(plotted)))
 
 

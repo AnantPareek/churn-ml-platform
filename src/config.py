@@ -64,6 +64,31 @@ RAW_COLUMNS = [
     "Churn",
 ]
 
+# Allowed values of the string features, as the API accepts them (tests keep the two in sync).
+_YES_NO = ("Yes", "No")
+_INTERNET_ADDON = ("Yes", "No", "No internet service")
+CATEGORY_VALUES = {
+    "Partner": _YES_NO,
+    "Dependents": _YES_NO,
+    "PhoneService": _YES_NO,
+    "MultipleLines": ("Yes", "No", "No phone service"),
+    "InternetService": ("DSL", "Fiber optic", "No"),
+    "OnlineSecurity": _INTERNET_ADDON,
+    "OnlineBackup": _INTERNET_ADDON,
+    "DeviceProtection": _INTERNET_ADDON,
+    "TechSupport": _INTERNET_ADDON,
+    "StreamingTV": _INTERNET_ADDON,
+    "StreamingMovies": _INTERNET_ADDON,
+    "Contract": ("Month-to-month", "One year", "Two year"),
+    "PaperlessBilling": _YES_NO,
+    "PaymentMethod": (
+        "Electronic check",
+        "Mailed check",
+        "Bank transfer (automatic)",
+        "Credit card (automatic)",
+    ),
+}
+
 # Training data checks: fewer rows or churners than this fail with a clear message.
 MIN_TRAINING_ROWS = 100
 MIN_ROWS_PER_CLASS = 10

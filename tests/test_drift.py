@@ -349,3 +349,38 @@ def test_unseen_share_ignores_float_rounding() -> None:
     assert drift.unseen_share(tenths) == 0.0
     assert drift.unseen_share([0.5, 0.3]) == pytest.approx(0.2)
     assert drift.unseen_share([0.6, 0.4000000000000001]) == 0.0
+
+
+# ---------- latent edge cases (bug-hunt R6) ----------
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual"), [([0.5, float("nan")], [0.5, 0.5]), ([0.5, 0.5], [float("inf"), 0])]
+)
+def test_psi_rejects_non_finite_proportions(expected, actual) -> None:
+    # A NaN PSI would otherwise compare False against both thresholds and read "significant".
+    with pytest.raises(ValueError, match="finite"):
+        drift.psi(expected, actual)
+
+
+def test_missing_check_on_an_empty_window_is_finite(reference) -> None:
+    result = drift._missing_drift(reference["numeric"]["TotalCharges"], np.array([]), 22)
+    assert result["share"] == 0.0 and math.isfinite(result["psi"])
+
+
+def test_numeric_reference_of_an_all_null_column_raises() -> None:
+    with pytest.raises(ValueError, match="no non-missing values"):
+        drift.numeric_reference(np.array([np.nan, np.nan]))
+
+
+def test_training_data_with_an_all_null_numeric_column_is_rejected() -> None:
+    df = data.clean(make_synthetic_df(n=300, seed=1).assign(TotalCharges=" "))
+    with pytest.raises(ValueError, match="TotalCharges.*no values"):
+        data.check_trainable(df)
+
+
+def test_integer_valued_floats_match_integer_categories() -> None:
+    # A float column (e.g. SeniorCitizen 0.0/1.0) must not look like unseen categories.
+    as_float = drift.categorical_proportions(pd.Series([0.0, 1.0, 1.0]))
+    assert as_float == drift.categorical_proportions(pd.Series([0, 1, 1]))
+    assert drift.categorical_proportions(pd.Series(["Yes", "No"])) == {"No": 0.5, "Yes": 0.5}

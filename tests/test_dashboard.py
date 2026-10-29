@@ -138,6 +138,7 @@ OK = drift_view.ApiResult(200, HEALTH_OK, None)
         (OK, drift_view.ApiResult(200, {"status": "stable"}, None), "bad_response"),
         (OK, drift_view.ApiResult(200, None, None), "bad_response"),
         (drift_view.ApiResult(200, {"model_loaded": True}, None), None, "bad_response"),
+        (drift_view.ApiResult(200, None, None), None, "bad_response"),
     ],
 )
 def test_page_state(health, drift_result, state) -> None:
@@ -220,7 +221,8 @@ def test_page_when_reference_stats_are_missing(trained_artifacts, tmp_path, monk
 
 @pytest.fixture
 def local_server():
-    """Real HTTP server on a free port: /ok 200 JSON, /down 503 JSON, /broken 500 text."""
+    """Real HTTP server on a free port: /ok 200 JSON, /down 503 JSON, /broken 500 text,
+    /html 200 non-JSON."""
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -231,6 +233,7 @@ def local_server():
                 "/ok": (200, json.dumps({"path": self.path}).encode()),
                 "/down": (503, b'{"detail": "Model not loaded"}'),
                 "/broken": (500, b"Internal Server Error"),
+                "/html": (200, b"<html>not the API</html>"),
             }
             code, body = routes.get(self.path.split("?")[0], (404, b"{}"))
             self.send_response(code)
@@ -365,3 +368,31 @@ def test_page_accepts_an_api_without_log_health_fields(client, monkeypatch) -> N
     report.pop("n_skipped")
     at = _run_page(monkeypatch, _fixed_fetch(health, report))
     assert len(at.error) == 1 and "Drift status" in at.error[0].value
+
+
+def test_ratio_chart_is_readable_in_both_themes_and_shows_zero_psi(client) -> None:
+    report = _real_report(client)
+    report["missing"]["tenure"]["psi"] = 0.0  # a check that never fires
+    chart = drift_view.ratio_chart(drift_view.check_rows(report))
+    bars, rule = chart.layer
+    assert (bars.data["plotted"] > bars.data["base"]).all()  # every check gets a visible bar
+    assert bars.to_dict()["encoding"]["x"]["scale"]["domainMin"] == drift_view.BAR_BASE
+    # The default rule color is black, invisible on Streamlit's dark theme (bug-hunt B4).
+    assert rule.mark.color == drift_view.RULE_COLOR
+
+
+def test_fetch_keeps_the_status_of_a_non_json_200(local_server) -> None:
+    result = drift_view.fetch(local_server, "/html")
+    assert result.status == 200 and result.body is None and result.error is None
+
+
+def test_page_explains_a_non_json_health_response(monkeypatch) -> None:
+    at = _run_page(monkeypatch, _fixed_fetch(None, INSUFFICIENT))
+    errors = " ".join(e.value for e in at.error)
+    assert "/health response is not JSON" in errors and "can't reach" not in errors.lower()
+
+
+def test_drift_error_without_a_reference_problem_does_not_say_retrain(monkeypatch) -> None:
+    at = _run_page(monkeypatch, _fixed_fetch(HEALTH_OK, None, drift_status=500))
+    text = " ".join(w.value for w in at.warning)
+    assert "HTTP 500" in text and "retrain" not in text

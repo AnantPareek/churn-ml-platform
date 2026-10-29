@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> None:
             health = client.get("/health").json()
         except httpx2.TransportError:
             sys.exit(f"error: no API at {args.url}; start it with `make serve`")
-        print(f"API at {args.url}: model {health['model_name']} v{health['model_version']}")
+        print(f"API at {args.url}: model {health['model_name']} version {health['model_version']}")
         run(client, baseline, shift(baseline, args.seed))
 
 
