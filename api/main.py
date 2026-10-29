@@ -89,7 +89,9 @@ def create_app(
         app.state.reference = None
         if app.state.serving is not None:
             try:
-                app.state.reference = registry.load_reference(artifact_dir)
+                reference = registry.load_reference(artifact_dir)
+                drift.validate_reference(reference)
+                app.state.reference = reference
             except (OSError, ValueError) as exc:
                 logger.warning("Drift reference stats not loaded (%s); /drift serving 503.", exc)
         yield

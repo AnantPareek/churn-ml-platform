@@ -115,10 +115,34 @@ from the prediction log and compares them with that reference:
 
 - **PSI** (population stability index) per feature and for the model scores, with the bands
   below 0.1 stable, 0.1 to 0.25 moderate, above 0.25 significant. The overall status is the
-  worst of these.
-- **KS** (two-sample Kolmogorov-Smirnov) statistic and p-value for numeric features and scores.
-  These are for information only; with hundreds of rows KS flags even trivial differences.
-- Fewer than 200 rows gives `insufficient_data`.
+  worst of these. A category never seen in training counts as an extra "other" share.
+- **Noise floor.** Each entry also has `expected_psi_no_drift`, the PSI that sampling noise
+  alone produces on average for that window size: (bins - 1) x (1/window rows + 1/reference
+  rows). PSI is never exactly 0, even with no drift.
+- **KS** (two-sample Kolmogorov-Smirnov) statistic and p-value for numeric features and scores,
+  for information only. They do not change the status, because each extra test adds false
+  alarms.
+- Fewer than 500 rows gives `insufficient_data`. Smaller windows raise false alarms: with 200
+  rows, PSI on clean traffic often crosses 0.1 by chance on at least one of the 19 checks.
+
+**Input-feature drift is the primary signal; score drift is supporting evidence.** The models
+rely mostly on tenure and contract type, and barely on monthly charges (total charges and the
+services a customer has already carry that information). So a large change in an input the
+model ignores can leave the score distribution almost unchanged. A stable score PSI does not
+mean the inputs are stable.
+
+**What gets detected.** PSI uses the same thresholds for every feature, but its sensitivity
+differs:
+
+- **Very sensitive where many customers sit at a bin edge:** monthly charges cluster at plan
+  prices, and tenure is capped at 72 months, so small changes there can move a whole cluster
+  across an edge (or empty the top tenure bin) and are flagged quickly.
+- **Less sensitive for features with few categories:** a moderate rise in the share of
+  month-to-month contracts can stay below 0.1, even though contract type is the strongest churn
+  signal.
+
+`make drift-check` (needs the real CSV and `artifacts/`) prints the measured status for a grid of
+controlled shifts, so these statements can be checked rather than taken on trust.
 
 ```bash
 curl "localhost:8000/drift?window=500"
@@ -133,8 +157,13 @@ make drift-demo   # python -m monitoring.simulate_drift
 
 It sends 500 held-out test rows (expected: `stable`), then the same rows with monthly and total
 charges raised 40% and most contracts switched to month-to-month (expected: `significant`), and
-prints the PSI of the most-shifted features after each phase. Use a fresh `CHURN_DB_PATH` if you
+prints the PSI of the most-shifted features after each phase. `--seed` picks the sample and the
+shift; the output is the same on every run with the same seed. Use a fresh `CHURN_DB_PATH` if you
 want earlier traffic out of the log.
+
+```bash
+make drift-check   # seeds 0-9 must go stable -> significant (exit 1 otherwise), plus the sensitivity grid
+```
 
 ## Docker
 
@@ -182,7 +211,9 @@ Desktop, [Colima](https://github.com/abiosoft/colima) provides the Docker engine
 - **Drift detection is validated on simulated shift only.** There are no production labels,
   so model performance drift is not measured, only shifts in inputs and scores.
 - **Drift checks look at one feature at a time.** A change in how features relate to each other
-  is not detected unless it also moves the model scores.
+  is not detected, and score drift is not a reliable backstop for it (see above).
+- **Drift sensitivity is uneven across features** (see "What gets detected"), and the thresholds
+  are the fixed bands from the design, not calibrated per feature.
 - **Null `TotalCharges` values are left out of that feature's numeric comparison**, so a change
   in how often it is missing is not detected.
 - **Out of scope:** cloud deployment, authentication, retraining automation and an end-user

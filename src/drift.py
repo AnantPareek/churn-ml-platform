@@ -43,6 +43,7 @@ def numeric_reference(values: np.ndarray, seed: int = config.SEED) -> dict[str, 
     rng = np.random.default_rng(seed)
     size = min(config.DRIFT_SAMPLE_SIZE, len(values))
     return {
+        "n": len(values),
         "edges": edges.tolist(),
         "proportions": bin_proportions(values, edges).tolist(),
         "sample": rng.choice(values, size=size, replace=False).tolist(),
@@ -71,6 +72,33 @@ def build_reference(
     }
 
 
+def expected_psi_no_drift(n_bins: int, n_current: int, n_reference: int) -> float | None:
+    """Approximate mean PSI from sampling noise alone: (bins - 1) * (1/n_cur + 1/n_ref).
+
+    None when either side has no values (e.g. a window where every TotalCharges is null).
+    """
+    if n_current == 0 or n_reference == 0:
+        return None
+    return (n_bins - 1) * (1 / n_current + 1 / n_reference)
+
+
+NUMERIC_KEYS = {"n", "edges", "proportions", "sample"}
+
+
+def validate_reference(reference: dict[str, Any]) -> None:
+    """Raise ValueError if the reference stats are missing fields this code needs."""
+    for section in ("numeric", "categorical", "probability"):
+        if section not in reference:
+            raise ValueError(f"reference stats have no {section!r} section")
+    if "n_train" not in reference:
+        raise ValueError("reference stats have no 'n_train'")
+    for section in ("numeric", "probability"):
+        for name, entry in reference[section].items():
+            missing = NUMERIC_KEYS - set(entry)
+            if missing:
+                raise ValueError(f"reference stats for {name!r} miss {sorted(missing)}")
+
+
 def ks_numeric(
     reference_sample: Sequence[float], current_values: Sequence[float]
 ) -> dict[str, float | None]:
@@ -83,12 +111,17 @@ def ks_numeric(
     return {"statistic": float(result.statistic), "p_value": float(result.pvalue)}
 
 
-def _numeric_drift(ref: dict[str, list[float]], values: np.ndarray) -> dict[str, Any]:
+def _numeric_drift(ref: dict[str, Any], values: np.ndarray) -> dict[str, Any]:
+    values = np.asarray(values, dtype=float)
     value = psi(ref["proportions"], bin_proportions(values, ref["edges"]))
     ks = ks_numeric(ref["sample"], values)
+    n_current = int((~np.isnan(values)).sum())
     return {
         "psi": value,
         "status": psi_status(value),
+        "expected_psi_no_drift": expected_psi_no_drift(
+            len(ref["proportions"]), n_current, ref["n"]
+        ),
         "ks_statistic": ks["statistic"],
         "ks_p_value": ks["p_value"],
     }
@@ -124,8 +157,16 @@ def drift_report(
         report[col] = {"type": "numeric", **_numeric_drift(ref, current[col].to_numpy())}
     for col, ref_props in reference["categorical"].items():
         cur_props = categorical_proportions(current[col])
-        value = psi(list(ref_props.values()), [cur_props.get(k, 0.0) for k in ref_props])
-        report[col] = {"type": "categorical", "psi": value, "status": psi_status(value)}
+        shares = [cur_props.get(k, 0.0) for k in ref_props]
+        # Categories never seen in training count as one extra "other" bin (expected share 0).
+        other = max(0.0, 1.0 - sum(shares))
+        value = psi([*ref_props.values(), 0.0], [*shares, other])
+        report[col] = {
+            "type": "categorical",
+            "psi": value,
+            "status": psi_status(value),
+            "expected_psi_no_drift": expected_psi_no_drift(len(ref_props), n, reference["n_train"]),
+        }
 
     prob = None
     if probabilities is not None and model_name is not None:

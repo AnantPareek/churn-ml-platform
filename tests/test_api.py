@@ -321,17 +321,17 @@ def test_drift_insufficient_data_with_few_predictions(client) -> None:
 
 
 def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
-    baseline = _feature_rows(250, seed=2)
+    baseline = _feature_rows(600, seed=2)
     _send(client, baseline)
-    before = client.get("/drift", params={"window": 250}).json()
-    assert before["n_samples"] == 250
-    assert before["status"] in {"stable", "moderate"}, before
+    before = client.get("/drift", params={"window": 600}).json()
+    assert before["n_samples"] == 600
+    assert before["status"] == "stable", before
 
     shifted = baseline.copy()
     shifted["MonthlyCharges"] = shifted["MonthlyCharges"] + 40
     shifted["Contract"] = "Month-to-month"
     _send(client, shifted)
-    after = client.get("/drift", params={"window": 250}).json()
+    after = client.get("/drift", params={"window": 600}).json()
     assert after["status"] == "significant"
     assert after["features"]["MonthlyCharges"]["status"] == "significant"
     assert after["features"]["Contract"]["status"] == "significant"
@@ -342,9 +342,9 @@ def test_drift_baseline_is_not_significant_and_shift_is(client) -> None:
 
 
 def test_drift_window_limits_rows_and_is_validated(client) -> None:
-    _send(client, _feature_rows(220, seed=3))
-    assert client.get("/drift", params={"window": 100}).json()["status"] == "insufficient_data"
-    assert client.get("/drift", params={"window": 220}).json()["n_samples"] == 220
+    _send(client, _feature_rows(520, seed=3))
+    assert client.get("/drift", params={"window": 499}).json()["status"] == "insufficient_data"
+    assert client.get("/drift", params={"window": 520}).json()["n_samples"] == 520
     assert client.get("/drift", params={"window": 0}).status_code == 422
 
 
@@ -399,3 +399,34 @@ def test_drift_log_read_failure_gives_503(client, monkeypatch) -> None:
     monkeypatch.setattr(client.app.state.prediction_log, "recent", broken)
     r = client.get("/drift")
     assert r.status_code == 503 and "log" in r.json()["detail"].lower()
+
+
+def test_prediction_log_query_uses_version_index(tmp_path) -> None:
+    from api.prediction_log import PredictionLog
+
+    log = PredictionLog(tmp_path / "p.db")
+    log.write("v1", VALID_REQUEST, 0.5, True, 1.0)
+    with sqlite3.connect(tmp_path / "p.db") as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        plan = " ".join(
+            str(r[-1]) for r in conn.execute("EXPLAIN QUERY PLAN " + log.RECENT_QUERY, ("v1", 10))
+        )
+    assert "idx_predictions_version_id" in names
+    assert "idx_predictions_version_id" in plan, plan
+    assert log.recent(10, "v1")[0][1] == 0.5
+
+
+def test_drift_with_outdated_reference_gives_503(trained_artifacts, tmp_path) -> None:
+    import shutil
+
+    art = tmp_path / "art"
+    shutil.copytree(trained_artifacts["artifact_dir"], art)
+    ref = json.loads((art / "reference_stats.json").read_text())
+    for entry in ref["numeric"].values():
+        entry.pop("n")  # written by the pre-audit code
+    (art / "reference_stats.json").write_text(json.dumps(ref))
+    with TestClient(create_app(art, tmp_path / "p.db")) as c:
+        assert c.post("/predict", json=VALID_REQUEST).status_code == 200
+        r = c.get("/drift")
+    assert r.status_code == 503
+    assert "retrain" in r.json()["detail"].lower()

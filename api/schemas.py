@@ -58,6 +58,7 @@ class FeatureDrift(BaseModel):
     type: Literal["numeric", "categorical"]
     psi: float
     status: Status
+    expected_psi_no_drift: float | None
     ks_statistic: float | None = None
     ks_p_value: float | None = None
 
@@ -65,6 +66,7 @@ class FeatureDrift(BaseModel):
 class ProbabilityDrift(BaseModel):
     psi: float
     status: Status
+    expected_psi_no_drift: float | None
     ks_statistic: float | None
     ks_p_value: float | None
 

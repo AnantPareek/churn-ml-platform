@@ -62,6 +62,7 @@ def test_numeric_reference_deciles_and_sample() -> None:
     assert sum(ref["proportions"]) == pytest.approx(1.0)
     assert all(p == pytest.approx(0.1, abs=0.01) for p in ref["proportions"])
     assert len(ref["sample"]) == config.DRIFT_SAMPLE_SIZE
+    assert ref["n"] == 5000
     assert set(ref["sample"]) <= set(values.tolist())
     assert drift.numeric_reference(values, seed=7) == ref
 
@@ -102,12 +103,18 @@ def test_ks_flags_shift_and_not_no_shift() -> None:
 # ---------- report ----------
 
 
+def test_default_min_samples_is_500() -> None:
+    # 200-row windows raised false alarms on ~14% of clean real-data windows (M4-5 audit).
+    assert config.DRIFT_MIN_SAMPLES == 500
+
+
 def test_report_insufficient_data_below_min_samples(reference) -> None:
     current = _features(1000, seed=5)
-    report = drift.drift_report(reference, current.head(199), min_samples=200)
+    n = config.DRIFT_MIN_SAMPLES
+    report = drift.drift_report(reference, current.head(n - 1))
     assert report["status"] == "insufficient_data"
-    assert report["n_samples"] == 199 and report["features"] == {}
-    assert drift.drift_report(reference, current.head(200))["status"] != "insufficient_data"
+    assert report["n_samples"] == n - 1 and report["features"] == {}
+    assert drift.drift_report(reference, current.head(n))["status"] != "insufficient_data"
 
 
 def test_report_same_distribution_is_stable(reference) -> None:
@@ -152,9 +159,48 @@ def test_report_probability_drift_uses_the_served_model(reference) -> None:
 
 
 def test_report_all_null_numeric_column_has_no_nan(reference) -> None:
-    current = _features(300, seed=5)
+    current = _features(600, seed=5)
     current["TotalCharges"] = np.nan
     entry = drift.drift_report(reference, current)["features"]["TotalCharges"]
     assert entry["ks_statistic"] is None and entry["ks_p_value"] is None
+    assert entry["expected_psi_no_drift"] is None
     assert math.isfinite(entry["psi"]) and entry["status"] == "significant"
     assert json.dumps(entry, allow_nan=False)
+
+
+def test_unseen_category_counts_as_other_share(reference) -> None:
+    current = _features(1000, seed=5)
+    current["PaymentMethod"] = current["PaymentMethod"].astype(object)
+    current.iloc[:200, current.columns.get_loc("PaymentMethod")] = "Crypto"
+    entry = drift.drift_report(reference, current)["features"]["PaymentMethod"]
+    assert entry["status"] == "significant"
+    clean = drift.drift_report(reference, _features(1000, seed=5))["features"]["PaymentMethod"]
+    assert clean["status"] == "stable"
+
+
+def test_report_gives_the_no_drift_noise_floor(reference) -> None:
+    rng = np.random.default_rng(9)
+    report = drift.drift_report(
+        reference, _features(1000, seed=5), probabilities=rng.beta(2, 5, 1000), model_name="hgb"
+    )
+    bins = len(reference["numeric"]["tenure"]["proportions"])
+    expected = (bins - 1) * (1 / 1000 + 1 / reference["numeric"]["tenure"]["n"])
+    assert report["features"]["tenure"]["expected_psi_no_drift"] == pytest.approx(expected)
+    cats = len(reference["categorical"]["Contract"])
+    assert report["features"]["Contract"]["expected_psi_no_drift"] == pytest.approx(
+        (cats - 1) * (1 / 1000 + 1 / reference["n_train"])
+    )
+    prob_n = reference["probability"]["hgb"]["n"]
+    assert report["probability"]["expected_psi_no_drift"] == pytest.approx(
+        (len(reference["probability"]["hgb"]["proportions"]) - 1) * (1 / 1000 + 1 / prob_n)
+    )
+
+
+def test_validate_reference_rejects_missing_fields(reference) -> None:
+    drift.validate_reference(reference)  # current format passes
+    broken = json.loads(json.dumps(reference))
+    del broken["numeric"]["tenure"]["n"]
+    with pytest.raises(ValueError, match="tenure"):
+        drift.validate_reference(broken)
+    with pytest.raises(ValueError, match="probability"):
+        drift.validate_reference({k: v for k, v in reference.items() if k != "probability"})

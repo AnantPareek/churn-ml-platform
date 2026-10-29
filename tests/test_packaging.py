@@ -29,6 +29,7 @@ def test_dockerfile_copies_only_runtime_code_and_runs_as_non_root() -> None:
     assert copied == ["requirements.txt", "src/", "api/", "artifacts/"]
     assert re.search(r"^USER (?!root)\w+", dockerfile, re.M)
     assert "HEALTHCHECK" in dockerfile and "/health" in dockerfile
+    assert "PIP_ROOT_USER_ACTION=ignore" in dockerfile
 
 
 def test_dockerignore_keeps_data_and_logs_out_of_the_context() -> None:

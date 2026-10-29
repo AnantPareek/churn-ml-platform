@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 TORCH_INDEX := https://download.pytorch.org/whl/cpu
 IMAGE := churn-ml-platform
 
-.PHONY: install train test lint readme readme-check serve docker-build docker-run drift-demo
+.PHONY: install train test lint readme readme-check serve docker-build docker-run drift-demo drift-check
 
 # Prefers uv (it fetches Python 3.11 itself); falls back to python3.11 + pip.
 install:
@@ -47,3 +47,7 @@ docker-run:
 
 drift-demo:
 	$(PYTHON) -m monitoring.simulate_drift
+
+# Needs data/raw/telco_churn.csv and artifacts/; not part of CI.
+drift-check:
+	$(PYTHON) -m scripts.check_drift

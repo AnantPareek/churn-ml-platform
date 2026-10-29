@@ -17,10 +17,16 @@ CREATE TABLE IF NOT EXISTS predictions (
     latency_ms REAL NOT NULL
 )
 """
+INDEX = "CREATE INDEX IF NOT EXISTS idx_predictions_version_id ON predictions (model_version, id)"
 
 
 class PredictionLog:
     """Append-only log; opens a fresh connection per write so it is thread-safe."""
+
+    RECENT_QUERY = (
+        "SELECT features_json, probability FROM predictions"
+        " WHERE model_version = ? ORDER BY id DESC LIMIT ?"
+    )
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
@@ -31,11 +37,7 @@ class PredictionLog:
             return []
         conn = sqlite3.connect(self.db_path)
         try:
-            rows = conn.execute(
-                "SELECT features_json, probability FROM predictions"
-                " WHERE model_version = ? ORDER BY id DESC LIMIT ?",
-                (model_version, limit),
-            ).fetchall()
+            rows = conn.execute(self.RECENT_QUERY, (model_version, limit)).fetchall()
         finally:
             conn.close()
         return [(json.loads(features), probability) for features, probability in rows]
@@ -53,6 +55,7 @@ class PredictionLog:
         try:
             with conn:
                 conn.execute(SCHEMA)
+                conn.execute(INDEX)
                 conn.execute(
                     "INSERT INTO predictions (ts, model_version, features_json, probability,"
                     " prediction, latency_ms) VALUES (?, ?, ?, ?, ?, ?)",

@@ -1,7 +1,7 @@
 """Drift demo: send baseline traffic, then shifted traffic, printing GET /drift after each phase.
 
 Usage, with the API running (e.g. `make serve` in another terminal):
-  python -m monitoring.simulate_drift [--url http://127.0.0.1:8000] [--n 500]
+  python -m monitoring.simulate_drift [--url http://127.0.0.1:8000] [--n 500] [--seed 42]
 
 Baseline rows are the held-out test split of data/raw/telco_churn.csv. The shifted copy raises
 monthly (and total) charges and moves most customers to month-to-month contracts. This is a
@@ -29,6 +29,11 @@ def shift(rows: pd.DataFrame, seed: int = config.SEED) -> pd.DataFrame:
     flip = np.random.default_rng(seed).random(len(out)) < MONTH_TO_MONTH_SHARE
     out.loc[flip, "Contract"] = "Month-to-month"
     return out
+
+
+def sample_baseline(X_test: pd.DataFrame, n: int, seed: int = config.SEED) -> pd.DataFrame:
+    """A seeded sample of `n` held-out rows (all of them if there are fewer)."""
+    return X_test.sample(min(n, len(X_test)), random_state=seed)
 
 
 def _request(row: pd.Series) -> dict[str, Any]:
@@ -69,6 +74,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--n", type=int, default=config.DRIFT_WINDOW)
+    parser.add_argument("--seed", type=int, default=config.SEED, help="baseline sample and shift")
     args = parser.parse_args(argv)
 
     try:
@@ -76,7 +82,7 @@ def main(argv: list[str] | None = None) -> None:
     except FileNotFoundError as exc:
         sys.exit(f"error: {exc}")
     _, _, (X_test, _) = data.split(data.clean(raw))
-    baseline = X_test.sample(min(args.n, len(X_test)), random_state=config.SEED)
+    baseline = sample_baseline(X_test, args.n, args.seed)
 
     with httpx2.Client(base_url=args.url, timeout=30) as client:
         try:
@@ -84,7 +90,7 @@ def main(argv: list[str] | None = None) -> None:
         except httpx2.TransportError:
             sys.exit(f"error: no API at {args.url}; start it with `make serve`")
         print(f"API at {args.url}: model {health['model_name']} v{health['model_version']}")
-        run(client, baseline, shift(baseline))
+        run(client, baseline, shift(baseline, args.seed))
 
 
 if __name__ == "__main__":

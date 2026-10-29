@@ -81,7 +81,8 @@ LATENCY_CALLS = 1000
 # Drift monitoring (TDD section 11).
 DRIFT_BINS = 10
 DRIFT_SAMPLE_SIZE = 1000
-DRIFT_MIN_SAMPLES = 200
+# 200-row windows flagged ~14% of clean real-data windows; 500 flagged none (M4-5 audit).
+DRIFT_MIN_SAMPLES = 500
 DRIFT_WINDOW = 500
 PSI_EPS = 1e-4
 PSI_MODERATE = 0.1  # psi < 0.1 stable

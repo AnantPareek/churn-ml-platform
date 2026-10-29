@@ -93,7 +93,7 @@ def trained_artifacts(tmp_path_factory) -> dict:
     from src.train import run_training
 
     root = tmp_path_factory.mktemp("trained")
-    raw = make_synthetic_df(n=800, seed=1)
+    raw = make_synthetic_df(n=4000, seed=1)
     # Ignore any CHURN_MODEL set in the developer's shell.
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv(config.MODEL_ENV_VAR, raising=False)
