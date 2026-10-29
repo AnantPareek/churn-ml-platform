@@ -1,0 +1,14 @@
+# Tool configuration only (ruff + pytest); this project is not an installable package.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "W"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["slow: slow tests (deselect with -m 'not slow')"]

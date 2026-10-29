@@ -1,0 +1,81 @@
+"""Shared fixtures. Tests never touch the real dataset or the network."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+YES_NO = ["Yes", "No"]
+INTERNET_ADDONS = [
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+]
+CONTRACTS = ["Month-to-month", "One year", "Two year"]
+PAYMENT_METHODS = [
+    "Electronic check",
+    "Mailed check",
+    "Bank transfer (automatic)",
+    "Credit card (automatic)",
+]
+N_BLANK_TOTAL_CHARGES = 5
+
+
+def make_synthetic_df(n: int = 600, seed: int = 0) -> pd.DataFrame:
+    """Build a raw, Telco-shaped DataFrame (same columns and categories as the CSV).
+
+    `TotalCharges` is a string column with a few blank values, as in the real file.
+    The target is loosely tied to tenure, Contract and MonthlyCharges.
+    `customerID` holds obviously synthetic placeholders, never real identifiers.
+    """
+    rng = np.random.default_rng(seed)
+    choice = lambda values, p=None: rng.choice(values, size=n, p=p)  # noqa: E731
+
+    tenure = rng.integers(0, 73, size=n)
+    monthly = np.round(rng.uniform(18.0, 120.0, size=n), 2)
+    contract = choice(CONTRACTS, p=[0.55, 0.25, 0.20])
+    phone = choice(YES_NO, p=[0.9, 0.1])
+    internet = choice(["DSL", "Fiber optic", "No"], p=[0.35, 0.45, 0.20])
+
+    df = pd.DataFrame(
+        {
+            "customerID": [f"synthetic-{i:05d}" for i in range(n)],
+            "gender": choice(["Female", "Male"]),
+            "SeniorCitizen": rng.integers(0, 2, size=n),
+            "Partner": choice(YES_NO),
+            "Dependents": choice(YES_NO),
+            "tenure": tenure,
+            "PhoneService": phone,
+            "MultipleLines": np.where(phone == "No", "No phone service", choice(YES_NO)),
+            "InternetService": internet,
+        }
+    )
+    for col in INTERNET_ADDONS:
+        df[col] = np.where(internet == "No", "No internet service", choice(YES_NO))
+    df["Contract"] = contract
+    df["PaperlessBilling"] = choice(YES_NO)
+    df["PaymentMethod"] = choice(PAYMENT_METHODS)
+    df["MonthlyCharges"] = monthly
+
+    total = np.round(tenure * monthly + rng.normal(0, 20, size=n).clip(min=0), 2)
+    total_str = np.array([f"{v:.2f}" for v in total], dtype=object)
+    total_str[rng.choice(n, size=N_BLANK_TOTAL_CHARGES, replace=False)] = " "
+    df["TotalCharges"] = total_str
+
+    logit = (
+        -1.0
+        + 1.5 * (contract == "Month-to-month")
+        - 0.04 * tenure
+        + 0.02 * (monthly - 65.0)
+    )
+    churn = rng.random(n) < 1.0 / (1.0 + np.exp(-logit))
+    df["Churn"] = np.where(churn, "Yes", "No")
+    return df
+
+
+@pytest.fixture
+def synthetic_df() -> pd.DataFrame:
+    """Fresh raw synthetic DataFrame (n=600, seed=0) for each test."""
+    return make_synthetic_df()
