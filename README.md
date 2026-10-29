@@ -35,3 +35,12 @@ make train   # writes artifacts/ and reports/metrics.json
 The serving model is the candidate (`logreg`, `hgb`, `mlp`) with the best validation
 PR-AUC; set `CHURN_MODEL` to override. Thresholds are chosen on validation; the test
 set is scored once.
+
+## Known limitations
+
+- **Scores are not calibrated probabilities.** `logreg` uses `class_weight="balanced"` and
+  the MLP uses `pos_weight`, which push scores upward: on validation, non-churners average
+  about 0.31 (logreg) and 0.28 (MLP) against a 26.5% base rate. Use the scores for ranking
+  and with the stored threshold, not as literal churn probabilities.
+- The three candidate models are within about 0.02 PR-AUC of each other; the serving choice
+  is made on validation and is not a strong claim that one model is better.

@@ -23,7 +23,8 @@ def make_sklearn_estimator(name: str, seed: int = config.SEED) -> ClassifierMixi
     if name == "logreg":
         return LogisticRegression(max_iter=1000, class_weight="balanced")
     if name == "hgb":
-        return HistGradientBoostingClassifier(random_state=seed)
+        # Early stopping holds out part of the training data; "auto" would skip it below 10k rows.
+        return HistGradientBoostingClassifier(early_stopping=True, random_state=seed)
     raise ValueError(f"Model name {name!r} is unknown; expected one of {SKLEARN_MODELS}")
 
 

@@ -81,3 +81,10 @@ def test_mlp_state_dict_round_trips(arrays, tmp_path) -> None:
     loaded = registry.load_mlp(tmp_path / "mlp.pt", model.net.init_args)
     np.testing.assert_allclose(loaded.predict_proba(X_va), model.predict_proba(X_va), atol=1e-6)
 
+
+
+def test_hgb_uses_early_stopping() -> None:
+    # Default "auto" only enables early stopping above 10k rows; Telco has ~7k.
+    est = models.make_sklearn_estimator("hgb")
+    assert est.early_stopping is True
+    assert est.random_state == 42

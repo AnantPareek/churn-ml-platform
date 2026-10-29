@@ -3,6 +3,7 @@ import json
 import pytest
 
 from src import config, data, evaluate, registry, train
+from tests.conftest import TEST_LATENCY_CALLS, TEST_MLP_EPOCHS
 
 EXPECTED_FILES = [
     "preprocessor.joblib",
@@ -90,3 +91,20 @@ def test_main_without_dataset_exits_with_clear_message(tmp_path, monkeypatch, ca
         train.main()
     assert exc.value.code == 1
     assert "telco_churn.csv" in capsys.readouterr().err
+
+
+def test_run_training_honours_model_override(trained_artifacts, tmp_path, monkeypatch) -> None:
+    natural = trained_artifacts["metrics"]["serving_model"]
+    override = next(n for n in config.SERVING_CANDIDATES if n != natural)
+    monkeypatch.setenv(config.MODEL_ENV_VAR, override)
+    metrics = train.run_training(
+        trained_artifacts["raw"],
+        artifact_dir=tmp_path / "artifacts",
+        metrics_path=tmp_path / "metrics.json",
+        mlp_max_epochs=TEST_MLP_EPOCHS,
+        latency_calls=TEST_LATENCY_CALLS,
+    )
+    meta = registry.load_meta(tmp_path / "artifacts")
+    assert metrics["serving_model"] == meta["model_name"] == override
+    assert meta["threshold"] == meta["thresholds"][override]
+    assert meta["model_version"] == meta["versions"][override]
