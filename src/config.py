@@ -7,6 +7,7 @@ RAW_DATA_PATH = ROOT / "data" / "raw" / "telco_churn.csv"
 ARTIFACT_DIR = ROOT / "artifacts"
 REPORTS_DIR = ROOT / "reports"
 LOG_DIR = ROOT / "logs"
+METRICS_PATH = REPORTS_DIR / "metrics.json"
 
 SEED = 42
 VAL_SIZE = 0.15
@@ -62,3 +63,17 @@ RAW_COLUMNS = [
     "TotalCharges",
     "Churn",
 ]
+
+# Models (TDD section 7). The dummy model is a sanity floor and is never served.
+SERVING_CANDIDATES = ("logreg", "hgb", "mlp")
+MODEL_ENV_VAR = "CHURN_MODEL"
+
+MLP_HIDDEN = (64, 32)
+MLP_DROPOUT = 0.3
+MLP_LR = 1e-3
+MLP_WEIGHT_DECAY = 1e-4
+MLP_BATCH_SIZE = 256
+MLP_MAX_EPOCHS = 100
+MLP_PATIENCE = 10
+
+LATENCY_CALLS = 1000

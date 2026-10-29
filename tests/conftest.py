@@ -79,3 +79,29 @@ def make_synthetic_df(n: int = 600, seed: int = 0) -> pd.DataFrame:
 def synthetic_df() -> pd.DataFrame:
     """Fresh raw synthetic DataFrame (n=600, seed=0) for each test."""
     return make_synthetic_df()
+
+
+TEST_MLP_EPOCHS = 15
+TEST_LATENCY_CALLS = 20
+
+
+@pytest.fixture(scope="session")
+def trained_artifacts(tmp_path_factory) -> dict:
+    """Run the full training pipeline once on synthetic data into a temp dir."""
+    from src.train import run_training
+
+    root = tmp_path_factory.mktemp("trained")
+    raw = make_synthetic_df(n=800, seed=1)
+    metrics = run_training(
+        raw,
+        artifact_dir=root / "artifacts",
+        metrics_path=root / "reports" / "metrics.json",
+        mlp_max_epochs=TEST_MLP_EPOCHS,
+        latency_calls=TEST_LATENCY_CALLS,
+    )
+    return {
+        "raw": raw,
+        "metrics": metrics,
+        "artifact_dir": root / "artifacts",
+        "metrics_path": root / "reports" / "metrics.json",
+    }
