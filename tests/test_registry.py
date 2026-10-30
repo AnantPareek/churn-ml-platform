@@ -1,6 +1,11 @@
 import re
+import signal
+import subprocess
+import sys
 
-from src import registry
+import pytest
+
+from src import config, registry
 
 
 def test_model_version_is_short_sha256_of_bytes(tmp_path) -> None:
@@ -48,7 +53,6 @@ def test_save_artifacts_round_trip_records_versions(trained_artifacts, tmp_path)
 
 def test_crash_while_saving_leaves_previous_artifacts(trained_artifacts, tmp_path, monkeypatch):
     import joblib
-    import pytest
 
     art = _copy(trained_artifacts, tmp_path)
     before = _snapshot(art)
@@ -70,8 +74,6 @@ def test_crash_while_saving_leaves_previous_artifacts(trained_artifacts, tmp_pat
 def test_interrupted_swap_is_refused_at_load(trained_artifacts, tmp_path, monkeypatch) -> None:
     import os
 
-    import pytest
-
     art = _copy(trained_artifacts, tmp_path)
     pre, models, meta, reference = _saved_parts(art)
     real_replace, calls = os.replace, []
@@ -92,9 +94,80 @@ def test_interrupted_swap_is_refused_at_load(trained_artifacts, tmp_path, monkey
             registry.verify_model(art, name, old_meta)
 
 
-def test_reference_version_mismatch_raises(trained_artifacts, tmp_path) -> None:
-    import pytest
+KILL_DURING_SWAP = """
+import os, signal, sys
+from pathlib import Path
+from src import registry
+from tests.test_registry import _saved_parts
 
+art, kill_at = Path(sys.argv[1]), int(sys.argv[2])
+parts = _saved_parts(art)
+real_replace, calls = os.replace, []
+
+def replace(src, dst):
+    calls.append(dst)
+    if len(calls) == kill_at:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return real_replace(src, dst)
+
+registry.os.replace = replace
+registry.save_artifacts(art, *parts)
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kill_at", [1, 2, 6])
+def test_process_killed_during_swap_is_refused_then_recovers(
+    trained_artifacts, tmp_path, kill_at: int
+) -> None:
+    art = _copy(trained_artifacts, tmp_path)
+    before = _snapshot(art)
+    done = subprocess.run(
+        [sys.executable, "-c", KILL_DURING_SWAP, str(art), str(kill_at)],
+        cwd=config.ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == -signal.SIGKILL, done.stderr
+    assert [p for p in art.iterdir() if p.name.startswith(".staging")]
+
+    old_meta = registry.load_meta(art)
+    if kill_at == 1:  # nothing had moved yet
+        assert _snapshot(art) == before
+    else:
+        for name in old_meta["versions"]:
+            with pytest.raises(registry.ArtifactMismatchError, match="do not match"):
+                registry.verify_model(art, name, old_meta)
+
+    saved = registry.save_artifacts(art, *_saved_parts(art))  # the next training run
+    assert not [p for p in art.iterdir() if p.name.startswith(".staging")]
+    for name in saved["versions"]:
+        registry.verify_model(art, name, saved)  # does not raise
+
+
+def test_write_text_atomic_replaces_the_whole_file(tmp_path) -> None:
+    path = tmp_path / "metrics.json"
+    path.write_text("old")
+    registry.write_text_atomic(path, "new")
+    assert path.read_text() == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["metrics.json"]
+
+
+def test_interrupted_atomic_write_keeps_the_old_file(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "metrics.json"
+    path.write_text("old")
+
+    def crash(src, dst):
+        raise KeyboardInterrupt("simulated crash")
+
+    monkeypatch.setattr(registry.os, "replace", crash)
+    with pytest.raises(KeyboardInterrupt):
+        registry.write_text_atomic(path, "new")
+    assert path.read_text() == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["metrics.json"]
+
+
+def test_reference_version_mismatch_raises(trained_artifacts, tmp_path) -> None:
     art = _copy(trained_artifacts, tmp_path)
     with pytest.raises(registry.ArtifactMismatchError, match="retrain"):
         registry.load_reference(art, "00000000")

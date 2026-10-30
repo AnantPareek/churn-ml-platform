@@ -22,6 +22,36 @@ def _rows(db_path) -> list[sqlite3.Row]:
         return conn.execute("SELECT * FROM predictions ORDER BY id").fetchall()
 
 
+class _FixedScore:
+    def __init__(self, score: float) -> None:
+        self.score = score
+
+    def predict_proba(self, X) -> np.ndarray:
+        return np.full(len(X), self.score)
+
+
+@pytest.mark.parametrize(
+    ("score", "threshold", "flagged"),
+    [(0.7, 0.9, False), (0.3, 0.2, True), (0.4, 0.4, True)],
+    ids=["above-half-below-threshold", "below-half-above-threshold", "exactly-at-threshold"],
+)
+def test_prediction_compares_the_score_with_the_stored_threshold(
+    client, score: float, threshold: float, flagged: bool
+) -> None:
+    serving = client.app.state.serving
+    serving.model, serving.threshold = _FixedScore(score), threshold
+    body = client.post("/predict", json=VALID_REQUEST).json()
+    assert body["churn_prediction"] is flagged
+    assert body["threshold"] == threshold
+
+
+@pytest.mark.parametrize("body", ["[" * 2000, '{"a":' * 2000, "[" * 60_000], ids=str.__len__)
+def test_deeply_nested_json_is_a_validation_error(client, body: str) -> None:
+    r = client.post("/predict", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    assert "Traceback" not in r.text
+
+
 def test_health_ok(client, trained_artifacts) -> None:
     meta = registry.load_meta(trained_artifacts["artifact_dir"])
     r = client.get("/health")

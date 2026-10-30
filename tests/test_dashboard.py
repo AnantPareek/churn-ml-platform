@@ -1,5 +1,6 @@
 """Dashboard tests: pure helpers, plus the Streamlit page via AppTest against the real API app."""
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -195,6 +196,16 @@ def test_page_with_too_few_rows_shows_progress(client, monkeypatch) -> None:
     at = _run_page(monkeypatch, _routed_fetch(client))
     assert "120 of 500" in _texts(at)
     assert len(at.get("progress")) == 1
+
+
+def test_window_cannot_go_below_the_drift_minimum(client, monkeypatch) -> None:
+    at = _run_page(monkeypatch, _routed_fetch(client))
+    assert at.number_input[0].min == config.DRIFT_MIN_SAMPLES
+
+
+def test_page_says_when_it_last_checked(client, monkeypatch) -> None:
+    at = _run_page(monkeypatch, _routed_fetch(client))
+    assert re.search(r"Last checked \d\d:\d\d:\d\d", _texts(at))
 
 
 def test_page_when_api_is_down(monkeypatch) -> None:

@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
+from scipy.stats import binomtest
 from sklearn.metrics import (
     average_precision_score,
     f1_score,
@@ -50,10 +51,58 @@ def benchmark_latency(
     return {"p50": float(p50), "p95": float(p95)}
 
 
-def _interval(values: list[float]) -> list[float] | None:
-    return (
-        [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))] if values else None
-    )
+def _interval(values: Any) -> list[float] | None:
+    """Central 95% of `values`, ignoring NaN (resamples that had no result)."""
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if not finite.size:
+        return None
+    return [float(np.percentile(finite, 2.5)), float(np.percentile(finite, 97.5))]
+
+
+def wilson_interval(successes: int, n: int) -> list[float] | None:
+    """Wilson 95% interval for a proportion; holds up better than a bootstrap in small groups."""
+    if n == 0:
+        return None
+    ci = binomtest(successes, n).proportion_ci(confidence_level=0.95, method="wilson")
+    return [float(ci.low), float(ci.high)]
+
+
+def newcombe_interval(k_a: int, n_a: int, k_b: int, n_b: int) -> list[float] | None:
+    """95% interval for k_b/n_b minus k_a/n_a (Newcombe's method from two Wilson intervals)."""
+    if n_a == 0 or n_b == 0:
+        return None
+    p_a, p_b = k_a / n_a, k_b / n_b
+    (low_a, high_a), (low_b, high_b) = wilson_interval(k_a, n_a), wilson_interval(k_b, n_b)
+    difference = p_b - p_a
+    return [
+        difference - float(np.hypot(p_b - low_b, high_a - p_a)),
+        difference + float(np.hypot(high_b - p_b, p_a - low_a)),
+    ]
+
+
+def _bootstrap_auc(
+    y: np.ndarray, p: np.ndarray, n_boot: int, rng: np.random.Generator
+) -> dict[str, np.ndarray]:
+    """ROC-AUC and PR-AUC of `n_boot` resamples; NaN where a resample has only one class."""
+    boot = {"roc_auc": np.full(n_boot, np.nan), "pr_auc": np.full(n_boot, np.nan)}
+    for i in range(n_boot):
+        idx = rng.integers(0, len(y), len(y))
+        yb, pb = y[idx], p[idx]
+        if 0 < yb.sum() < len(yb):
+            boot["roc_auc"][i] = roc_auc_score(yb, pb)
+            boot["pr_auc"][i] = average_precision_score(yb, pb)
+    return boot
+
+
+def _flag_counts(y: np.ndarray, pred: np.ndarray) -> dict[str, int]:
+    """True and false positives, with the churner and non-churner totals they divide by."""
+    return {
+        "tp": int(pred[y == 1].sum()),
+        "fp": int(pred[y == 0].sum()),
+        "pos": int((y == 1).sum()),
+        "neg": int((y == 0).sum()),
+    }
 
 
 def subgroup_metrics(
@@ -64,10 +113,11 @@ def subgroup_metrics(
     n_boot: int = 1000,
     seed: int = 0,
 ) -> dict[str, dict[str, Any]]:
-    """compute_metrics per group at a fixed threshold, with bootstrap 95% intervals.
+    """compute_metrics per group at a fixed threshold, plus false-positive rate and 95% intervals.
 
-    Each group is resampled with replacement `n_boot` times (seeded) for the intervals of
-    PR-AUC, recall and precision. A group with only one class has no AUCs (None).
+    Proportions (recall, precision, false-positive rate) get Wilson intervals. Each group is
+    resampled with replacement `n_boot` times (seeded) for the AUC intervals. A group with only
+    one class has no AUCs (None).
     """
     y_true, proba, groups = np.asarray(y_true), np.asarray(proba), np.asarray(groups).astype(str)
     rng = np.random.default_rng(seed)
@@ -76,7 +126,9 @@ def subgroup_metrics(
         y, p = y_true[groups == group], proba[groups == group]
         both_classes = 0 < y.sum() < len(y)
         pred = (p >= threshold).astype(int)
-        entry: dict[str, Any] = {
+        counts = _flag_counts(y, pred)
+        boot = _bootstrap_auc(y, p, n_boot, rng)
+        result[group] = {
             "n": int(len(y)),
             "n_positive": int(y.sum()),
             "positive_rate": float(y.mean()),
@@ -86,21 +138,64 @@ def subgroup_metrics(
             "f1": float(f1_score(y, pred, zero_division=0)),
             "precision": float(precision_score(y, pred, zero_division=0)),
             "recall": float(recall_score(y, pred, zero_division=0)),
+            "fpr": counts["fp"] / counts["neg"] if counts["neg"] else None,
+            "ci95": {
+                "roc_auc": _interval(boot["roc_auc"]),
+                "pr_auc": _interval(boot["pr_auc"]),
+                "recall": wilson_interval(counts["tp"], counts["pos"]),
+                "precision": wilson_interval(counts["tp"], counts["tp"] + counts["fp"]),
+                "fpr": wilson_interval(counts["fp"], counts["neg"]),
+            },
         }
-        boot: dict[str, list[float]] = {"pr_auc": [], "recall": [], "precision": []}
-        for _ in range(n_boot):
-            idx = rng.integers(0, len(y), len(y))
-            yb, pb = y[idx], p[idx]
-            predb = (pb >= threshold).astype(int)
-            if 0 < yb.sum() < len(yb):
-                boot["pr_auc"].append(average_precision_score(yb, pb))
-            tp = int((predb & yb).sum())  # numpy, not sklearn: this loop runs thousands of times
-            if yb.sum() > 0:
-                boot["recall"].append(tp / yb.sum())
-            boot["precision"].append(tp / predb.sum() if predb.sum() else 0.0)
-        entry["ci95"] = {
-            key: _interval(values) if (key != "pr_auc" or both_classes) else None
-            for key, values in boot.items()
-        }
-        result[group] = entry
     return result
+
+
+def subgroup_differences(
+    y_true: np.ndarray,
+    proba: np.ndarray,
+    threshold: float,
+    groups: np.ndarray,
+    n_boot: int = 1000,
+    seed: int = 0,
+) -> dict[str, Any] | None:
+    """Second group minus first, for two groups: each difference with its own 95% interval.
+
+    Two groups' separate intervals can overlap while their difference is real, so the
+    difference is what gets tested: Newcombe for recall and false-positive rate, a bootstrap
+    (seeded, each group resampled on its own) for the AUCs. None unless there are two groups;
+    a metric a group cannot have, such as ROC-AUC with one class, is None.
+    """
+    y_true, proba, groups = np.asarray(y_true), np.asarray(proba), np.asarray(groups).astype(str)
+    names = sorted(set(groups))
+    if len(names) != 2:
+        return None
+    rng = np.random.default_rng(seed)
+    y_a, p_a = y_true[groups == names[0]], proba[groups == names[0]]
+    y_b, p_b = y_true[groups == names[1]], proba[groups == names[1]]
+    a = _flag_counts(y_a, (p_a >= threshold).astype(int))
+    b = _flag_counts(y_b, (p_b >= threshold).astype(int))
+    boot_a, boot_b = _bootstrap_auc(y_a, p_a, n_boot, rng), _bootstrap_auc(y_b, p_b, n_boot, rng)
+
+    def proportion(hits: str, total: str) -> dict[str, Any] | None:
+        if not a[total] or not b[total]:
+            return None
+        return {
+            "difference": b[hits] / b[total] - a[hits] / a[total],
+            "ci95": newcombe_interval(a[hits], a[total], b[hits], b[total]),
+        }
+
+    def auc(score: Callable[[np.ndarray, np.ndarray], float], key: str) -> dict[str, Any] | None:
+        if len(set(y_a)) < 2 or len(set(y_b)) < 2:
+            return None
+        return {
+            "difference": float(score(y_b, p_b) - score(y_a, p_a)),
+            "ci95": _interval(boot_b[key] - boot_a[key]),
+        }
+
+    return {
+        "groups": names,
+        "recall": proportion("tp", "pos"),
+        "fpr": proportion("fp", "neg"),
+        "roc_auc": auc(roc_auc_score, "roc_auc"),
+        "pr_auc": auc(average_precision_score, "pr_auc"),
+    }

@@ -13,9 +13,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sklearn.compose import ColumnTransformer
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.prediction_log import PredictionLog
@@ -161,6 +163,15 @@ def create_app(
         # Omit the rejected input: it may be NaN (not JSON-serializable), huge, or an identifier.
         detail = [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
         return JSONResponse(status_code=422, content={"detail": detail})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        # FastAPI answers 400 when its JSON parser fails outright, as extreme nesting does
+        # (RecursionError). Every other bad body is a 422, so this one is too.
+        if exc.status_code == 400:
+            detail = [{"type": "json_invalid", "loc": ["body"], "msg": "Body is not valid JSON"}]
+            return JSONResponse(status_code=422, content={"detail": detail})
+        return await http_exception_handler(request, exc)
 
     @app.get(
         "/health",

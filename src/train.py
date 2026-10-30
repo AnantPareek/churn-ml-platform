@@ -74,12 +74,21 @@ def run_training(
 
     rows = [X_te_df.iloc[[i]] for i in range(min(len(X_te_df), 100))]
     subgroups: dict[str, dict[str, Any]] = {col: {} for col in config.SUBGROUP_FEATURES}
+    differences: dict[str, dict[str, Any]] = {col: {} for col in config.SUBGROUP_FEATURES}
     for name, model in fitted.items():
         p_test = model.predict_proba(X_te)
         report[name]["test"] = evaluate.compute_metrics(y_te, p_test, thresholds[name])
         if name in config.SERVING_CANDIDATES:  # the dummy's subgroup results mean nothing
             for col in config.SUBGROUP_FEATURES:
                 subgroups[col][name] = evaluate.subgroup_metrics(
+                    y_te,
+                    p_test,
+                    thresholds[name],
+                    X_te_df[col].to_numpy(),
+                    n_boot=config.SUBGROUP_BOOTSTRAP,
+                    seed=seed,
+                )
+                differences[col][name] = evaluate.subgroup_differences(
                     y_te,
                     p_test,
                     thresholds[name],
@@ -123,11 +132,12 @@ def run_training(
         "threshold": thresholds[serving],
         "models": report,
         "subgroups": subgroups,
+        "subgroup_differences": differences,
         "subgroup_bootstrap": config.SUBGROUP_BOOTSTRAP,
     }
     metrics_path = Path(metrics_path)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n")
+    registry.write_text_atomic(metrics_path, json.dumps(metrics, indent=2) + "\n")
     return metrics
 
 

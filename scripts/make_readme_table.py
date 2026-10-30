@@ -70,13 +70,38 @@ def _with_interval(value: float | None, interval: list[float] | None) -> str:
     return f"{value:.3f}" + (f" ({interval[0]:.3f}-{interval[1]:.3f})" if interval else "")
 
 
+def _with_signed_interval(entry: dict[str, Any] | None) -> str:
+    if entry is None:
+        return "n/a"
+    low, high = entry["ci95"]
+    return f"{entry['difference']:+.3f} ({low:+.3f} to {high:+.3f})"
+
+
+def render_difference_table(metrics: dict[str, Any], feature: str) -> str:
+    """Second group minus first for each serving candidate, with an interval on the difference."""
+    header = (
+        "| Model | Recall difference (95% CI) | False-positive rate difference (95% CI) "
+        "| ROC-AUC difference (95% CI) | PR-AUC difference (95% CI) |"
+    )
+    lines = [header, _separator(header)]
+    by_model = metrics["subgroup_differences"][feature]
+    for name in (n for n in config.SERVING_CANDIDATES if by_model.get(n)):
+        label = f"**{name}** (serving)" if name == metrics["serving_model"] else name
+        keys = ("recall", "fpr", "roc_auc", "pr_auc")
+        cells = [label, *(_with_signed_interval(by_model[name][key]) for key in keys)]
+        lines.append("| " + " | ".join(cells) + " |")
+    first, second = next(d["groups"] for d in by_model.values() if d)
+    return "\n".join([f"Difference, {feature} {second} minus {first}:", "", *lines])
+
+
 def render_subgroup_table(metrics: dict[str, Any]) -> str:
-    """Test-set results per group of each subgroup feature, for the serving candidates."""
+    """Test-set results per group of each subgroup feature, then the differences between groups."""
     blocks = []
     for feature, by_model in metrics["subgroups"].items():
         header = (
             f"| Model | {feature} | Test rows | Churners | Churn rate | Flagged rate "
-            "| PR-AUC (95% CI) | Recall (95% CI) | Precision (95% CI) |"
+            "| ROC-AUC (95% CI) | PR-AUC (95% CI) | Recall (95% CI) "
+            "| False-positive rate (95% CI) | Precision (95% CI) |"
         )
         lines = [header, _separator(header)]
         labels = GROUP_LABELS.get(feature, {})
@@ -91,15 +116,21 @@ def render_subgroup_table(metrics: dict[str, Any]) -> str:
                     str(e["n_positive"]),
                     f"{e['positive_rate']:.1%}",
                     f"{e['flagged_rate']:.1%}",
+                    _with_interval(e["roc_auc"], ci["roc_auc"]),
                     _with_interval(e["pr_auc"], ci["pr_auc"]),
                     _with_interval(e["recall"], ci["recall"]),
+                    _with_interval(e["fpr"], ci["fpr"]),
                     _with_interval(e["precision"], ci["precision"]),
                 ]
                 lines.append("| " + " | ".join(cells) + " |")
         blocks.append("\n".join(lines))
+        if any(metrics["subgroup_differences"][feature].values()):
+            blocks.append(render_difference_table(metrics, feature))
     note = (
         "Test split only, at each model's validation-chosen threshold. Flagged rate is the share "
-        "predicted to churn. 95% intervals come from "
+        "predicted to churn; false-positive rate is the share of non-churners flagged. Recall, "
+        "precision and false-positive rate use Wilson 95% intervals, and their differences use "
+        "Newcombe intervals. AUC intervals and differences come from "
         f"{metrics['subgroup_bootstrap']:,} bootstrap resamples within each group "
         f"(seed {metrics['seed']})."
     )
@@ -124,7 +155,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--check", action="store_true", help="fail if either file is stale")
     args = parser.parse_args(argv)
 
-    metrics = json.loads(args.metrics.read_text())
+    try:
+        metrics = json.loads(args.metrics.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: can't read {args.metrics} ({exc}); run make train", file=sys.stderr)
+        sys.exit(1)
     table = render_table(metrics)
     card = replace_table(args.model_card.read_text(), table)
     card = replace_table(card, render_subgroup_table(metrics), SUBGROUP_START, SUBGROUP_END)

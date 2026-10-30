@@ -37,6 +37,17 @@ def model_version(paths: list[Path]) -> str:
     return digest.hexdigest()[:8]
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write through a temporary file, so readers see the old file or the new one, never half."""
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def save_mlp(model: TorchModel, path: Path) -> None:
     torch.save(model.net.state_dict(), path)
 
@@ -60,10 +71,13 @@ def save_artifacts(
     `reference_version` hashes the reference stats. Everything is written to a staging
     directory first, so a crash while writing leaves the previous artifacts untouched; the
     files are then moved into place with model_meta.json last. If that final move is
-    interrupted, the versions no longer match and loading refuses the mixed set.
+    interrupted, the versions no longer match and loading refuses the mixed set until the
+    next save. A killed run cannot remove its staging directory, so each save clears old ones.
     """
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
+    for stale in artifact_dir.glob(".staging-*"):
+        shutil.rmtree(stale, ignore_errors=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=artifact_dir))
     try:
         pre_path = staging / PREPROCESSOR_FILE

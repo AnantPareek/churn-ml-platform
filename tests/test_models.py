@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import torch
+from sklearn.metrics import roc_auc_score
 
 from src import data, features, models, registry
 from src.evaluate import compute_metrics
@@ -87,3 +88,22 @@ def test_hgb_uses_early_stopping() -> None:
     est = models.make_sklearn_estimator("hgb")
     assert est.early_stopping is True
     assert est.random_state == 42
+
+
+def _separable(seed: int = 0):
+    """Churners are exactly the rows with a positive first column."""
+    X = np.random.default_rng(seed).normal(size=(400, 4))
+    y = (X[:, 0] > 0).astype(int)
+    return X[:300], y[:300], X[300:], y[300:]
+
+
+@pytest.mark.parametrize("name", ["logreg", "hgb"])
+def test_sklearn_scores_rise_with_churn(name: str) -> None:
+    X_tr, y_tr, X_te, y_te = _separable()
+    assert roc_auc_score(y_te, models.fit_sklearn(name, X_tr, y_tr).predict_proba(X_te)) > 0.9
+
+
+def test_mlp_scores_rise_with_churn() -> None:
+    X_tr, y_tr, X_te, y_te = _separable()
+    model, _ = models.train_mlp(X_tr, y_tr, X_te, y_te, max_epochs=30)
+    assert roc_auc_score(y_te, model.predict_proba(X_te)) > 0.9

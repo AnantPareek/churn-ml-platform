@@ -3,8 +3,8 @@ import json
 import numpy as np
 import pytest
 
-from src import config, data, evaluate, registry, train
-from tests.conftest import TEST_LATENCY_CALLS, TEST_MLP_EPOCHS
+from src import config, data, evaluate, features, registry, train
+from tests.conftest import TEST_LATENCY_CALLS, TEST_MLP_EPOCHS, make_synthetic_df
 
 EXPECTED_FILES = [
     "preprocessor.joblib",
@@ -69,6 +69,35 @@ def test_threshold_comes_from_validation_not_test(trained_artifacts) -> None:
     p_val = model.predict_proba(pre.transform(X_val))
     expected = evaluate.select_threshold(y_val.to_numpy(), p_val)
     assert meta["threshold"] == pytest.approx(expected)
+
+
+def test_preprocessor_is_fitted_on_the_training_split_only(trained_artifacts) -> None:
+    def numeric_means(pre) -> np.ndarray:
+        return pre.named_transformers_["num"].named_steps["scaler"].mean_
+
+    df = data.clean(trained_artifacts["raw"])
+    (X_tr, _), _, _ = data.split(df)
+    saved = numeric_means(registry.load_preprocessor(trained_artifacts["artifact_dir"]))
+    assert saved == pytest.approx(numeric_means(features.build_preprocessor().fit(X_tr)))
+    all_rows = df.drop(columns=[config.TARGET])
+    assert saved != pytest.approx(numeric_means(features.build_preprocessor().fit(all_rows)))
+
+
+def test_metrics_file_is_written_atomically(tmp_path, monkeypatch) -> None:
+    written = []
+    monkeypatch.setattr(
+        train.registry, "write_text_atomic", lambda path, text: written.append((path, text))
+    )
+    metrics_path = tmp_path / "reports" / "metrics.json"
+    train.run_training(
+        make_synthetic_df(n=300, seed=2),
+        artifact_dir=tmp_path / "artifacts",
+        metrics_path=metrics_path,
+        mlp_max_epochs=1,
+        latency_calls=2,
+    )
+    assert [path for path, _ in written] == [metrics_path]
+    assert not metrics_path.exists()
 
 
 def test_loaded_models_reproduce_val_metrics(trained_artifacts) -> None:
@@ -195,3 +224,7 @@ def test_metrics_include_senior_citizen_subgroups(trained_artifacts) -> None:
             y_te.to_numpy()[seniors], p[seniors], meta["thresholds"][name]
         )
         assert by_group["1"]["recall"] == pytest.approx(want["recall"], abs=1e-6)
+        diff = m["subgroup_differences"]["SeniorCitizen"][name]
+        assert diff["groups"] == ["0", "1"]
+        want = by_group["1"]["roc_auc"] - by_group["0"]["roc_auc"]
+        assert diff["roc_auc"]["difference"] == pytest.approx(want)

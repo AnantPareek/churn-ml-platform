@@ -1,5 +1,5 @@
-# Lint, check the generated results tables, and run the full test suite on every push and pull
-# request. The tests use synthetic data only: the real dataset and artifacts are never needed.
+# Lint, check the generated results tables, and run the full test suite on pushes to main and on
+# pull requests. The tests use synthetic data only: the real dataset and artifacts are never needed.
 name: CI
 
 on:

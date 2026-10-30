@@ -3,6 +3,8 @@
 It only reads the API (GET /health and /drift); it never writes or reads the log directly.
 """
 
+from datetime import datetime
+
 import streamlit as st
 
 from api.schemas import DriftResponse
@@ -16,7 +18,7 @@ with st.sidebar:
     api_url = st.text_input("API URL", drift_view.default_api_url())
     window = st.number_input(
         "Window (latest predictions)",
-        min_value=1,
+        min_value=config.DRIFT_MIN_SAMPLES,  # /drift never reports on fewer rows than this
         max_value=10_000,
         value=config.DRIFT_WINDOW,
         step=100,
@@ -32,6 +34,7 @@ drift_result = None
 if health.status == 200:
     drift_result = drift_view.fetch(api_url, "/drift", params={"window": int(window)})
 state = drift_view.page_state(health, drift_result)
+st.caption(f"Last checked {datetime.now():%H:%M:%S}. Press Refresh to check again.")
 
 if state == "unreachable":
     st.error(f"Can't reach the API at {api_url} ({health.error}). Start it with `make serve`.")
